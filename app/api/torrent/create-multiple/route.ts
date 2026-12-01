@@ -4,7 +4,7 @@ import { getAccountsByUserId, verifyUserAccountAccess } from "@/lib/db";
 import { getValidAccessToken, createTorrent } from "@/lib/torbox";
 import { acquireLock, releaseLock } from "@/lib/in-flight";
 import { parseMediaFilename } from "@/lib/parser";
-import { isVideoFile } from "@/lib/sync";
+import { isFileEligible } from "@/lib/sync";
 
 export const dynamic = "force-dynamic";
 
@@ -99,8 +99,9 @@ export async function POST(request: Request) {
 
       if (anySucceeded && Array.isArray(cached_files) && cached_files.length > 0) {
         const firstVideo =
-          (cached_files as CachedFilePayload[]).find(f => isVideoFile(f.name, f.mimetype)) ||
-          cached_files[0];
+          (cached_files as CachedFilePayload[]).find(f =>
+            isFileEligible(f.short_name || f.name.split("/").pop() || f.name, f.size || 0)
+          ) || cached_files[0];
         const filename = firstVideo
           ? (firstVideo.short_name || firstVideo.name.split("/").pop() || firstVideo.name)
           : "Media";

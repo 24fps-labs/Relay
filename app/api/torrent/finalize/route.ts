@@ -9,7 +9,7 @@ import {
   upsertTvEpisode,
 } from "@/lib/db";
 import { fetchTmdbMediaDetails, fetchSeasonEpisodes } from "@/lib/tmdb";
-import { processAndInsertFile, isVideoFile } from "@/lib/sync";
+import { processAndInsertFile, isFileEligible } from "@/lib/sync";
 import { parseMediaFilename } from "@/lib/parser";
 
 export const dynamic = "force-dynamic";
@@ -152,7 +152,7 @@ export async function POST(request: Request) {
         const remotePath = file.name;
         const filename = file.short_name || remotePath.split("/").pop() || remotePath;
 
-        if (!isVideoFile(filename, file.mimetype)) continue;
+        if (!isFileEligible(filename, file.size || 0)) continue;
 
         const parsed = parseMediaFilename(filename);
         const epStart = parsed.episodes && parsed.episodes.length > 0 ? parsed.episodes[0] : null;
