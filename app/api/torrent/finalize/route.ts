@@ -78,7 +78,9 @@ export async function POST(request: Request) {
                 short_name: file.short_name,
                 size: file.size || 0,
                 mimetype: file.mimetype,
-              }
+              },
+              undefined,
+              torrent_name || null
             );
             if (inserted) totalInserted++;
           } catch (e) {
@@ -92,10 +94,34 @@ export async function POST(request: Request) {
         success: true,
         status: "completed",
         total_inserted: totalInserted,
+        ...(totalInserted === 0 ? { no_eligible_files: true } : {}),
       });
     }
 
     // Path B: User selected exact TMDB entry
+    const eligibleEntries = files
+      .filter((file): file is CachedFilePayload => Boolean(file && typeof file.id === "number" && file.name))
+      .map((file) => {
+        const remotePath = file.name;
+        const filename = file.short_name || remotePath.split("/").pop() || remotePath;
+        return { file, remotePath, filename };
+      })
+      .filter(({ filename, file }) =>
+        isFileEligible(filename, file.size || 0, {
+          remotePath: file.name,
+          torrentName: torrent_name || null,
+        })
+      );
+
+    if (eligibleEntries.length === 0) {
+      return NextResponse.json({
+        success: true,
+        status: "completed",
+        total_inserted: 0,
+        no_eligible_files: true,
+      });
+    }
+
     const mediaType: "movie" | "tv" = category === "tv" ? "tv" : "movie";
     const tmdbIdNum = Number(tmdb_id);
 
@@ -120,41 +146,50 @@ export async function POST(request: Request) {
       );
     }
 
-    // 2. If TV series, fetch season episodes
+    const parsedEntries = eligibleEntries.map(({ file, remotePath, filename }) => ({
+      file,
+      remotePath,
+      filename,
+      parsed: parseMediaFilename(filename, { remotePath, torrentName: torrent_name || null }),
+    }));
+
+    // 2. If TV series, fetch episode metadata for every detected season (defaulting to season 1)
     if (mediaType === "tv") {
-      try {
-        const episodes = await fetchSeasonEpisodes(tmdbIdNum, 1);
-        if (Array.isArray(episodes)) {
-          for (const ep of episodes) {
-            upsertTvEpisode(
-              tmdbIdNum,
-              1,
-              ep.episodeNumber,
-              ep.episodeTitle,
-              ep.overview,
-              ep.stillUrl
-            );
-          }
+      const detectedSeasons = new Set<number>();
+      for (const entry of parsedEntries) {
+        if (entry.parsed.season !== undefined && entry.parsed.season > 0) {
+          detectedSeasons.add(entry.parsed.season);
         }
-      } catch (e) {
-        console.error("Failed to fetch episodes on finalize:", e);
+      }
+      if (detectedSeasons.size === 0) detectedSeasons.add(1);
+
+      for (const seasonNum of detectedSeasons) {
+        try {
+          const episodes = await fetchSeasonEpisodes(tmdbIdNum, seasonNum);
+          if (Array.isArray(episodes)) {
+            for (const ep of episodes) {
+              upsertTvEpisode(
+                tmdbIdNum,
+                seasonNum,
+                ep.episodeNumber,
+                ep.episodeTitle,
+                ep.overview,
+                ep.stillUrl
+              );
+            }
+          }
+        } catch (e) {
+          console.error(`Failed to fetch season ${seasonNum} episodes on finalize:`, e);
+        }
       }
     }
 
-    // 3. Insert all files for each account
+    // 3. Insert all eligible files for each account
     let totalInserted = 0;
     const primaryTitle = details?.title || torrent_name || "Media";
 
     for (const acc of account_results as AccountResultRef[]) {
-      for (const file of files) {
-        if (!file || typeof file.id !== "number" || !file.name) continue;
-
-        const remotePath = file.name;
-        const filename = file.short_name || remotePath.split("/").pop() || remotePath;
-
-        if (!isFileEligible(filename, file.size || 0)) continue;
-
-        const parsed = parseMediaFilename(filename);
+      for (const { file, remotePath, filename, parsed } of parsedEntries) {
         const epStart = parsed.episodes && parsed.episodes.length > 0 ? parsed.episodes[0] : null;
         const epEnd =
           parsed.episodes && parsed.episodes.length > 1

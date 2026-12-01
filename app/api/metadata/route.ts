@@ -2,28 +2,9 @@ import { NextResponse } from "next/server";
 import { getMetadata, setMetadata, upsertMedia, updateFileMetadata, verifyUserAccountAccess, upsertTvEpisode } from "@/lib/db";
 import { searchTmdbDirect, fetchTmdbMediaDetails, fetchSeasonEpisodes } from "@/lib/tmdb";
 import { getSession } from "@/lib/session";
+import { parseMediaFilename } from "@/lib/parser";
 
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
-
-function parseFilename(filename: string) {
-  let title = filename;
-  let year = "";
-
-  // Remove extension
-  title = title.replace(/\.[^/.]+$/, "");
-
-  // Match Title and Year (e.g. Joker.2019.2160p...)
-  const match = title.match(/^(.*?)[. _-](\b(?:19|20)\d{2}\b)/);
-  if (match) {
-    title = match[1];
-    year = match[2];
-  } else {
-    title = title.replace(/(1080p|720p|2160p|4k|bluray|web-dl|hevc|x264|x265|remux).*/i, "");
-  }
-
-  title = title.replace(/[\._]/g, " ").trim();
-  return { title, year };
-}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -62,7 +43,9 @@ export async function GET(request: Request) {
     });
   }
 
-  const { title, year } = parseFilename(filename);
+  const parsedMedia = parseMediaFilename(filename);
+  const title = parsedMedia.title;
+  const year = parsedMedia.year || "";
   if (!TMDB_API_KEY) {
     return NextResponse.json({ title, year, posterUrl: null, error: "No TMDB API key" });
   }

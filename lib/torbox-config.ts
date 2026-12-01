@@ -31,11 +31,18 @@ export function getTbSbAnonKey(): string {
 export const TOKEN_REFRESH_BUFFER_S = 60;
 
 /**
- * Minimum file size in bytes to include during sync.
+ * Minimum file size in bytes to include during sync for movies and unclassified files.
  * Files smaller than this are skipped (typically non-media files).
  * Default: 500 MB
  */
 export const MIN_FILE_SIZE_BYTES = 500 * 1024 * 1024;
+
+/**
+ * Minimum file size in bytes for TV / anime episodes.
+ * Episodes (especially x265/HEVC encodes) are frequently 150–450 MB.
+ * Default: 150 MB
+ */
+export const MIN_TV_FILE_SIZE_BYTES = 150 * 1024 * 1024;
 
 /**
  * Minimum size for files with "sample" in the name.

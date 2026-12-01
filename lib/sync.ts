@@ -30,7 +30,7 @@ import {
   type PendingFileRecord,
 } from "./db";
 import { getValidAccessToken, fetchTorrentList } from "./torbox";
-import { MIN_FILE_SIZE_BYTES, MIN_SAMPLE_FILE_SIZE_BYTES } from "./torbox-config";
+import { MIN_FILE_SIZE_BYTES, MIN_TV_FILE_SIZE_BYTES, MIN_SAMPLE_FILE_SIZE_BYTES } from "./torbox-config";
 import { VIDEO_EXTENSIONS, EXCLUDED_EXTENSIONS } from "./constants";
 import { parseMediaFilename, type ParsedMedia } from "./parser";
 import { cleanupOrphanedThumbnailsFromDisk } from "./thumbnails";
@@ -44,32 +44,61 @@ import {
   type TmdbSearchOutcome,
 } from "./tmdb";
 
+export interface FileEligibilityOptions {
+  skipSizeFilter?: boolean;
+  remotePath?: string | null;
+  torrentName?: string | null;
+}
+
+function isSampleFile(filename: string, remotePath?: string | null): boolean {
+  if (filename.toLowerCase().includes("sample")) return true;
+  if (remotePath && remotePath.includes("/")) {
+    const dirPath = remotePath.slice(0, remotePath.lastIndexOf("/"));
+    if (/(?:^|\/)samples?(?:\/|$)/i.test(dirPath)) return true;
+  }
+  return false;
+}
+
 // Extension-based only: a `video/*` MIME type from TorBox must not let
-// non-allowlisted extensions (e.g. .m2ts, .mts, .divx) through.
+// non-allowlisted extensions (e.g. .m2ts, .mts, .divx) or extensionless files through.
 export function isVideoFile(filename: string): boolean {
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
+  const leaf = filename.split("/").pop() || filename;
+  const lastDot = leaf.lastIndexOf(".");
+  if (lastDot <= 0) return false;
+  const ext = leaf.slice(lastDot + 1).toLowerCase();
   return VIDEO_EXTENSIONS.has(ext);
 }
 
 export function isFileEligible(
   filename: string,
   size: number,
-  skipSizeFilter = false
+  skipSizeFilterOrOptions: boolean | FileEligibilityOptions = false
 ): boolean {
-  if (!skipSizeFilter) {
-    const lowerFilename = filename.toLowerCase();
-    const isSample = lowerFilename.includes("sample");
-    const minSize = isSample ? MIN_SAMPLE_FILE_SIZE_BYTES : MIN_FILE_SIZE_BYTES;
+  const opts: FileEligibilityOptions =
+    typeof skipSizeFilterOrOptions === "boolean"
+      ? { skipSizeFilter: skipSizeFilterOrOptions }
+      : skipSizeFilterOrOptions;
+
+  const leaf = filename.split("/").pop() || filename;
+  const lastDot = leaf.lastIndexOf(".");
+  if (lastDot <= 0) return false;
+
+  const ext = leaf.slice(lastDot + 1).toLowerCase();
+  if (EXCLUDED_EXTENSIONS.has(ext) || !VIDEO_EXTENSIONS.has(ext)) {
+    return false;
+  }
+
+  if (!opts.skipSizeFilter) {
+    if (isSampleFile(leaf, opts.remotePath)) {
+      return size >= MIN_SAMPLE_FILE_SIZE_BYTES;
+    }
+
+    const parsed = parseMediaFilename(leaf, {
+      remotePath: opts.remotePath,
+      torrentName: opts.torrentName,
+    });
+    const minSize = parsed.mediaType === "tv" ? MIN_TV_FILE_SIZE_BYTES : MIN_FILE_SIZE_BYTES;
     if (size < minSize) return false;
-  }
-
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
-  if (EXCLUDED_EXTENSIONS.has(ext)) {
-    return false;
-  }
-
-  if (!isVideoFile(filename)) {
-    return false;
   }
 
   return true;
@@ -104,7 +133,10 @@ function lookupCachedResolution(
   return cached?.tmdbId ?? null;
 }
 
-async function resolveMedia(
+const NON_SEARCHABLE_TITLE_RE =
+  /^(?:unknown media|unknown show|\d{1,2}|0\d+|sample|trailer|featurette|bonus|extras?|clip)$/i;
+
+export async function resolveMedia(
   parsed: ParsedMedia,
   options: BuildOptions
 ): Promise<
@@ -112,9 +144,40 @@ async function resolveMedia(
   | { kind: "matched"; tmdbId: number; mediaType: "movie" | "tv"; fromCache: false; match: { title: string; year: string; posterPath: string | null; backdropPath: string | null; overview: string | null } }
   | { kind: "unresolved"; mediaType: "movie" | "tv" | "other" }
 > {
-  // Sanity gate (Phase 2.4): junk filenames with no year and no SxxEyy marker never
-  // reach TMDB — they'd waste quota and create garbage media rows.
+  // Yearless non-TV files ("other"): attempt exact-name TMDB movie match;
+  // if no exact match exists, keep as "other" so the user can handle them manually.
   if (parsed.mediaType === "other") {
+    const cleanedTitle = parsed.title?.trim() || "";
+    if (cleanedTitle.length < 2 || NON_SEARCHABLE_TITLE_RE.test(cleanedTitle)) {
+      return { kind: "unresolved", mediaType: "other" };
+    }
+
+    const cachedId = lookupCachedResolution(parsed, "movie");
+    if (cachedId) {
+      return { kind: "matched", tmdbId: cachedId, mediaType: "movie", fromCache: true } as const;
+    }
+
+    const outcome = await searchTmdbMovie(cleanedTitle, undefined, parsed.region, options.signal);
+    if (outcome.status === "match") {
+      const r = outcome.result;
+      return {
+        kind: "matched",
+        tmdbId: r.id,
+        mediaType: "movie",
+        match: {
+          title: r.title,
+          year: r.year,
+          posterPath: r.posterPath,
+          backdropPath: r.backdropPath,
+          overview: r.overview,
+        },
+        fromCache: false,
+      };
+    }
+
+    if (outcome.status === "error") {
+      options.onTmdbError?.();
+    }
     return { kind: "unresolved", mediaType: "other" };
   }
 
@@ -256,29 +319,15 @@ export async function buildFileRecord(
   const remotePath = file.name; // e.g. "Movie Folder/Movie.mkv"
   const filename = file.short_name || remotePath.split("/").pop() || remotePath;
 
-  // Filter by minimum file size; files with "sample" in the name use a higher threshold (1 GB)
-  if (!opts.skipSizeFilter) {
-    const lowerFilename = filename.toLowerCase();
-    const isSample = lowerFilename.includes("sample");
-    const minSize = isSample ? MIN_SAMPLE_FILE_SIZE_BYTES : MIN_FILE_SIZE_BYTES;
-    if (file.size < minSize) return null;
-  }
-
-  const ext = filename.split(".").pop()?.toLowerCase() || "";
-  if (EXCLUDED_EXTENSIONS.has(ext)) {
+  if (!isFileEligible(filename, file.size, { skipSizeFilter: opts.skipSizeFilter, remotePath, torrentName })) {
     return null;
   }
 
   const shortName = file.short_name || null;
   const mimeType = file.mimetype || "application/octet-stream";
 
-  if (!isVideoFile(filename)) {
-    // Non-video file — skip entirely, do not add to database
-    return null;
-  }
-
-  // Parse filename using parser
-  const parsed: ParsedMedia = parseMediaFilename(filename);
+  // Parse filename using parser with folder and torrent context
+  const parsed: ParsedMedia = parseMediaFilename(filename, { remotePath, torrentName });
 
   // Apply user metadata hints if provided
   if (opts.metadataHints) {
@@ -477,7 +526,7 @@ export async function syncAccount(
         const filename = file.short_name || remotePath.split("/").pop() || remotePath;
 
         // Check file eligibility before doing any expensive parsing or network calls
-        if (!isFileEligible(filename, file.size)) {
+        if (!isFileEligible(filename, file.size, { remotePath, torrentName })) {
           continue;
         }
 

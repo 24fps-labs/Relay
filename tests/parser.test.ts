@@ -85,12 +85,30 @@ describe("parseMediaFilename — movies", () => {
     expect(r.year).toBe("1977");
   });
 
-  test.skip("Blade Runner 2049 Open Matte (yearless, quality marker fallback)", () => {
+  test("Blade Runner 2049 Open Matte (yearless title cleanly parsed for exact TMDB lookup)", () => {
     const r = parseMediaFilename(
       "Blade.Runner.2049.Open.Matte.INTERNAL.HDR-X.DoVi.Ver.1.0.4.TrueHD.Atmos.7.1-TEKNO3D.mkv"
     );
-    expect(r.mediaType).toBe("movie");
+    expect(r.mediaType).toBe("other");
+    expect(r.year).toBeUndefined();
     expect(r.title).toBe("Blade Runner 2049");
+  });
+
+  test("yearless movie cuts off trailing release tags and unknown group names", () => {
+    const r1 = parseMediaFilename("Inception.1080p.BluRay.x264-SPARKS.mkv");
+    expect(r1.mediaType).toBe("other");
+    expect(r1.title).toBe("Inception");
+
+    const r2 = parseMediaFilename("Dune.AMZN.WEB-DL.10-bit.HDR10+.DDP5.1.H.265-FLUX.mkv");
+    expect(r2.mediaType).toBe("other");
+    expect(r2.title).toBe("Dune");
+  });
+
+  test("1880s bracket year is supported (Roundhay Garden Scene 1888)", () => {
+    const r = parseMediaFilename("Roundhay.Garden.Scene.(1888).mkv");
+    expect(r.mediaType).toBe("movie");
+    expect(r.title).toBe("Roundhay Garden Scene");
+    expect(r.year).toBe("1888");
   });
 
   test("Bakemono no Ko 2015", () => {
@@ -366,6 +384,82 @@ describe("parseMediaFilename — tv", () => {
     expect(r.title).toBe("Show Name");
     expect(r.season).toBe(2);
     expect(r.episodes).toEqual([1]);
+  });
+
+  test("multi-episode hyphen shorthand (S01E01-02 and 1x05-06) and dot-separated S01.E01", () => {
+    const se = parseMediaFilename("Show.S01E01-02.1080p.mkv");
+    expect(se.mediaType).toBe("tv");
+    expect(se.season).toBe(1);
+    expect(se.episodes).toEqual([1, 2]);
+
+    const xf = parseMediaFilename("Show.1x05-06.720p.mkv");
+    expect(xf.mediaType).toBe("tv");
+    expect(xf.season).toBe(1);
+    expect(xf.episodes).toEqual([5, 6]);
+
+    const dotSep = parseMediaFilename("Show.S01.E01.1080p.mkv");
+    expect(dotSep.mediaType).toBe("tv");
+    expect(dotSep.season).toBe(1);
+    expect(dotSep.episodes).toEqual([1]);
+  });
+
+  test("bare year before TV marker is extracted as year without mangling 1923-like titles", () => {
+    const fargo = parseMediaFilename("Fargo.2014.S01E01.1080p.WEB-DL.mkv");
+    expect(fargo.mediaType).toBe("tv");
+    expect(fargo.title).toBe("Fargo");
+    expect(fargo.year).toBe("2014");
+    expect(fargo.season).toBe(1);
+    expect(fargo.episodes).toEqual([1]);
+
+    const show1923 = parseMediaFilename("1923.S01E01.1080p.mkv");
+    expect(show1923.mediaType).toBe("tv");
+    expect(show1923.title).toBe("1923");
+    expect(show1923.year).toBeUndefined();
+  });
+});
+
+describe("parseMediaFilename — folder & torrent context", () => {
+  test("extracts show title and season from parent folders when filename only has episode number", () => {
+    const r = parseMediaFilename("03 - Bit by a Dead Bee.mkv", {
+      remotePath: "Breaking Bad/Season 2/03 - Bit by a Dead Bee.mkv",
+    });
+    expect(r.mediaType).toBe("tv");
+    expect(r.title).toBe("Breaking Bad");
+    expect(r.season).toBe(2);
+    expect(r.episodes).toEqual([3]);
+
+    const numOnly = parseMediaFilename("01.mkv", {
+      remotePath: "Breaking.Bad.S01.1080p/01.mkv",
+    });
+    expect(numOnly.mediaType).toBe("tv");
+    expect(numOnly.title).toBe("Breaking Bad");
+    expect(numOnly.season).toBe(1);
+    expect(numOnly.episodes).toEqual([1]);
+  });
+
+  test("inherits parent year and title for Episode-only and generic movie filenames", () => {
+    const tvEp = parseMediaFilename("Episode 01.mkv", {
+      remotePath: "Rome (2005)/Season 2/Episode 01.mkv",
+    });
+    expect(tvEp.mediaType).toBe("tv");
+    expect(tvEp.title).toBe("Rome");
+    expect(tvEp.year).toBe("2005");
+    expect(tvEp.season).toBe(2);
+    expect(tvEp.episodes).toEqual([1]);
+
+    const movieLeaf = parseMediaFilename("Inception.mkv", {
+      remotePath: "Inception (2010) [1080p]/Inception.mkv",
+    });
+    expect(movieLeaf.mediaType).toBe("movie");
+    expect(movieLeaf.title).toBe("Inception");
+    expect(movieLeaf.year).toBe("2010");
+
+    const genericLeaf = parseMediaFilename("movie.mkv", {
+      remotePath: "Enemy (2013)/movie.mkv",
+    });
+    expect(genericLeaf.mediaType).toBe("movie");
+    expect(genericLeaf.title).toBe("Enemy");
+    expect(genericLeaf.year).toBe("2013");
   });
 });
 

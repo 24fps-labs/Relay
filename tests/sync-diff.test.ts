@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterAll } from "bun:test";
 import {
   getDb,
   applySyncDiff,
@@ -11,34 +11,27 @@ import {
   updateAccountSyncTime,
   updateAccountUpdatedTime,
 } from "../lib/db";
-import { isFileEligible, isVideoFile } from "../lib/sync";
+import { isFileEligible, isVideoFile, resolveMedia } from "../lib/sync";
+import { parseMediaFilename } from "../lib/parser";
 import { acquireLock, releaseLock, isLocked, isAccountSyncing } from "../lib/in-flight";
 
 describe("Sync Engine Diff & Metadata Preservation Suite", () => {
   const testAccountId = 9999;
+  const testUserId = 9999;
   const db = getDb();
 
-  beforeEach(() => {
+  const cleanupTestRows = () => {
     if (!db) return;
-    // Clean up test account artifacts
     db.query("DELETE FROM remote_list_cache WHERE account_id = ?").run(testAccountId);
     db.query("DELETE FROM torrents WHERE account_id = ?").run(testAccountId);
-    db.query("DELETE FROM user_watched WHERE account_id = ?").run(testAccountId);
+    db.query("DELETE FROM user_watched WHERE account_id = ? OR user_id = ?").run(testAccountId, testUserId);
     db.query("DELETE FROM file_thumbnails WHERE account_id = ?").run(testAccountId);
-    db.query("DELETE FROM user_accounts WHERE account_id = ?").run(testAccountId);
+    db.query("DELETE FROM user_accounts WHERE account_id = ? OR user_id = ?").run(testAccountId, testUserId);
     db.query("DELETE FROM accounts WHERE id = ?").run(testAccountId);
+    db.query("DELETE FROM users WHERE id = ?").run(testUserId);
+  };
 
-    // Create test account
-    db.query(
-      `INSERT INTO accounts (id, torbox_email, torbox_password, created_at, last_updated_at)
-       VALUES (?, 'sync-diff-test@example.com', 'encrypted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-    ).run(testAccountId);
-
-    db.query(
-      `INSERT INTO user_accounts (user_id, account_id, is_active)
-       VALUES (1, ?, 1)`
-    ).run(testAccountId);
-  });
+  afterAll(cleanupTestRows);
 
   describe("isFileEligible unit tests", () => {
     it("accepts valid video files above minimum size", () => {
@@ -54,24 +47,54 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
       expect(isFileEligible("movie.m2ts", 600 * 1024 * 1024)).toBe(false);
     });
 
-    it("rejects non-allowlisted extensions regardless of video/* mimetype", () => {
+    it("rejects non-allowlisted extensions and extensionless filenames", () => {
       expect(isVideoFile("movie.m2ts")).toBe(false);
       expect(isVideoFile("movie.mts")).toBe(false);
       expect(isVideoFile("movie.divx")).toBe(false);
+      expect(isVideoFile("mkv")).toBe(false);
       expect(isVideoFile("movie.mkv")).toBe(true);
     });
 
-    it("rejects files under the minimum size threshold (unless sample threshold applies)", () => {
-      // 300 MB is below the 500 MB threshold
+    it("enforces separate minimum size thresholds for movies (500 MB), TV/anime (150 MB), and samples (1 GB)", () => {
+      // Movies / unclassified < 500 MB rejected
       expect(isFileEligible("ShortClip.mp4", 300 * 1024 * 1024)).toBe(false);
-      // Sample file under 1 GB is rejected
+      expect(isFileEligible("Inception.2010.mkv", 400 * 1024 * 1024)).toBe(false);
+
+      // TV & anime episodes >= 150 MB accepted, < 150 MB rejected
+      expect(isFileEligible("Show.S01E01.mp4", 200 * 1024 * 1024)).toBe(true);
+      expect(isFileEligible("[SubsPlease] Frieren - 01 (1080p).mkv", 250 * 1024 * 1024)).toBe(true);
+      expect(isFileEligible("01.mkv", 200 * 1024 * 1024, { remotePath: "Show.Name.S01/01.mkv" })).toBe(true);
+      expect(isFileEligible("Show.S01E01.mp4", 80 * 1024 * 1024)).toBe(false);
+
+      // Sample files (by filename or Sample/ folder) still require >= 1 GB even for TV patterns
       expect(isFileEligible("Inception.Sample.mkv", 600 * 1024 * 1024)).toBe(false);
-      // Sample file above 1 GB is accepted
+      expect(isFileEligible("Show.S01E01.Sample.mkv", 600 * 1024 * 1024)).toBe(false);
+      expect(isFileEligible("clip.mkv", 600 * 1024 * 1024, { remotePath: "Movie (2020)/Sample/clip.mkv" })).toBe(false);
       expect(isFileEligible("Inception.Sample.mkv", 1.2 * 1024 * 1024 * 1024)).toBe(true);
     });
   });
 
   describe("applySyncDiff database operations", () => {
+    beforeEach(() => {
+      if (!db) return;
+      cleanupTestRows();
+
+      db.query(
+        `INSERT INTO users (id, username, password)
+         VALUES (?, 'sync-diff-test-user', 'hash')`
+      ).run(testUserId);
+
+      db.query(
+        `INSERT INTO accounts (id, torbox_email, torbox_password, created_at, last_updated_at)
+         VALUES (?, 'sync-diff-test@example.com', 'encrypted', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+      ).run(testAccountId);
+
+      db.query(
+        `INSERT INTO user_accounts (user_id, account_id, is_active)
+         VALUES (?, ?, 1)`
+      ).run(testUserId, testAccountId);
+    });
+
     it("inserts new files and torrents properly", () => {
       applySyncDiff({
         accountId: testAccountId,
@@ -190,8 +213,8 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
       if (db) {
         db.query(
           `INSERT INTO user_watched (user_id, account_id, torrent_id, file_id, position_seconds, duration_seconds)
-           VALUES (1, ?, 303, 1, 120, 3600)`
-        ).run(testAccountId);
+           VALUES (?, ?, 303, 1, 120, 3600)`
+        ).run(testUserId, testAccountId);
 
         db.query(
           `INSERT INTO file_thumbnails (account_id, torrent_id, file_id, position)
@@ -294,6 +317,72 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
       // Lock should have automatically expired and aborted
       expect(isLocked(timeoutKey)).toBe(false);
       expect(controller?.signal.aborted).toBe(true);
+    });
+  });
+
+  describe("resolveMedia yearless exact-name TMDB resolution", () => {
+    it("resolves yearless file to movie when exact TMDB match exists, otherwise keeps as other", async () => {
+      const origFetch = globalThis.fetch;
+      const origKey = process.env.TMDB_API_KEY;
+      process.env.TMDB_API_KEY = "test-key";
+
+      try {
+        globalThis.fetch = (async (input: any) => {
+          const url = String(input);
+          if (url.includes("Phantom+Sync+Match") || url.includes("Phantom%20Sync%20Match")) {
+            return new Response(
+              JSON.stringify({
+                results: [
+                  {
+                    id: 990011,
+                    title: "Phantom Sync Match",
+                    release_date: "2022-05-01",
+                    overview: "Exact test match",
+                    poster_path: "/poster.jpg",
+                    backdrop_path: "/backdrop.jpg",
+                    popularity: 50,
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          // Returns non-exact partial matches only -> must NOT match
+          return new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: 990022,
+                  title: "Completely Different Superset Movie",
+                  release_date: "2022-01-01",
+                  overview: "Should not match",
+                  popularity: 90,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }) as any;
+
+        const exactParsed = parseMediaFilename("Phantom.Sync.Match.1080p.WEB-DL.x265-GRP.mkv");
+        expect(exactParsed.mediaType).toBe("other");
+        expect(exactParsed.title).toBe("Phantom Sync Match");
+        const matched = await resolveMedia(exactParsed, {});
+        expect(matched.kind).toBe("matched");
+        if (matched.kind === "matched") {
+          expect(matched.mediaType).toBe("movie");
+          expect(matched.tmdbId).toBe(990011);
+        }
+
+        const unmatchedParsed = parseMediaFilename("Random_Trip_Clip.1080p.mkv");
+        expect(unmatchedParsed.mediaType).toBe("other");
+        const unresolved = await resolveMedia(unmatchedParsed, {});
+        expect(unresolved).toEqual({ kind: "unresolved", mediaType: "other" });
+      } finally {
+        globalThis.fetch = origFetch;
+        if (origKey === undefined) delete process.env.TMDB_API_KEY;
+        else process.env.TMDB_API_KEY = origKey;
+      }
     });
   });
 });

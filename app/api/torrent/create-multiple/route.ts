@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const { magnet, account_ids, add_only_if_cached, cached_files, torrent_hash } = body;
+    const { magnet, account_ids, add_only_if_cached, cached_files, torrent_hash, torrent_name } = body;
 
     if (!magnet || typeof magnet !== "string") {
       return NextResponse.json({ error: "Missing 'magnet' link" }, { status: 400 });
@@ -98,14 +98,36 @@ export async function POST(request: Request) {
       const anySucceeded = results.some(r => r.success);
 
       if (anySucceeded && Array.isArray(cached_files) && cached_files.length > 0) {
-        const firstVideo =
-          (cached_files as CachedFilePayload[]).find(f =>
-            isFileEligible(f.short_name || f.name.split("/").pop() || f.name, f.size || 0)
-          ) || cached_files[0];
-        const filename = firstVideo
-          ? (firstVideo.short_name || firstVideo.name.split("/").pop() || firstVideo.name)
-          : "Media";
-        const parsed = parseMediaFilename(filename);
+        const eligibleFiles = (cached_files as CachedFilePayload[]).filter((f) => {
+          if (!f || typeof f.id !== "number" || !f.name) return false;
+          const leaf = f.short_name || f.name.split("/").pop() || f.name;
+          return isFileEligible(leaf, f.size || 0, {
+            remotePath: f.name,
+            torrentName: torrent_name || null,
+          });
+        });
+
+        if (eligibleFiles.length === 0) {
+          return NextResponse.json({
+            success: true,
+            total_inserted: 0,
+            no_eligible_files: true,
+            results,
+            status: allSucceeded ? "completed" : "partial",
+          });
+        }
+
+        // Prefer the largest eligible file as representative (prevents bonus/extras from overriding main feature)
+        const representative = eligibleFiles.reduce(
+          (largest, current) => ((current.size || 0) > (largest.size || 0) ? current : largest),
+          eligibleFiles[0]
+        );
+        const filename =
+          representative.short_name || representative.name.split("/").pop() || representative.name;
+        const parsed = parseMediaFilename(filename, {
+          remotePath: representative.name,
+          torrentName: torrent_name || null,
+        });
 
         return NextResponse.json({
           success: true,

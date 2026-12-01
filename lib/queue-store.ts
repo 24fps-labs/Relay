@@ -274,7 +274,7 @@ export const useAddQueueStore = create<AddQueueState>()(
           const message = res.ok
             ? totalFiles > 0
               ? `Added • ${totalFiles} file${totalFiles > 1 ? "s" : ""} indexed`
-              : "Added successfully"
+              : "Added to TorBox • 0 eligible files"
             : `Failed (${data.error || "Unknown error"})`;
 
           const completedItem: QueueItem = {
@@ -407,6 +407,7 @@ export const useAddQueueStore = create<AddQueueState>()(
               account_ids: nextItem.accountIds,
               cached_files: nextItem.cachedFiles,
               torrent_hash: nextItem.torrentHash,
+              torrent_name: nextItem.torrentName,
             }),
           });
 
@@ -492,15 +493,22 @@ export const useAddQueueStore = create<AddQueueState>()(
             finalStatus = "completed";
             const totalFiles = data.total_inserted || 0;
             const accountCount = nextItem.accountIds.length;
-            message =
-              accountCount > 1
-                ? `Added to ${accountCount} accounts` +
-                  (totalFiles > 0
-                    ? ` • ${totalFiles} file${totalFiles > 1 ? "s" : ""} indexed`
-                    : "")
-                : totalFiles > 0
-                ? `Added • ${totalFiles} file${totalFiles > 1 ? "s" : ""} indexed`
-                : "Added successfully";
+            if (data.no_eligible_files) {
+              message =
+                accountCount > 1
+                  ? `Added to ${accountCount} accounts • 0 eligible files`
+                  : "Added to TorBox • 0 eligible files";
+            } else {
+              message =
+                accountCount > 1
+                  ? `Added to ${accountCount} accounts` +
+                    (totalFiles > 0
+                      ? ` • ${totalFiles} file${totalFiles > 1 ? "s" : ""} indexed`
+                      : "")
+                  : totalFiles > 0
+                  ? `Added • ${totalFiles} file${totalFiles > 1 ? "s" : ""} indexed`
+                  : "Added successfully";
+            }
           } else if (data.status === "partial") {
             finalStatus = "partial";
             const succeeded = (data.results as AccountResult[]).filter(

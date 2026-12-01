@@ -13,12 +13,17 @@
  *   are different shows.
  */
 
-export const SEASON_EPISODE_RE = /S(\d{1,2})E(\d{1,3})((?:[-._]?E\d{1,3})*)/i;
-export const EXTRA_EPISODE_RE = /E(\d{1,3})/gi;
-export const X_FORMAT_RE = /(?<![A-Za-z0-9])(\d{1,2})x(\d{2,3})(?![A-Za-z0-9])/;
+export const SEASON_EPISODE_RE = /S(\d{1,2})E(\d{1,3})((?:[-._~]?E\d{1,3}|[-~]\d{1,3})*)(?![A-Za-z\d])/i;
+export const EXTRA_EPISODE_RE = /(?:E(\d{1,3})|[-~](\d{1,3}))/gi;
+export const X_FORMAT_RE = /(?<![A-Za-z0-9])(\d{1,2})x(\d{2,3})((?:[-~](?:\d{1,2}x)?\d{2,3})*)(?![A-Za-z0-9])/;
 export const SEASON_ONLY_RE = /(?<![A-Za-z0-9])S(\d{1,2})(?!\d)(?!E)/i;
 export const EPISODE_ONLY_RE = /(?<![A-Za-z0-9])E(\d{1,3})(?![A-Za-z0-9])/i;
 export const YEAR_RE = /\b(18[8-9]\d|19\d{2}|20[0-2]\d|203[0-5])\b/g;
+
+export interface ParseContext {
+  remotePath?: string | null;
+  torrentName?: string | null;
+}
 
 export interface ParsedMedia {
   mediaType: "movie" | "tv" | "other";
@@ -32,8 +37,8 @@ export interface ParsedMedia {
   originalFilename: string;
 }
 
-/** Bare 4-digit year: "2021" — but not a quality tag like "1080p". */
-const BARE_YEAR_RE = /^(19\d{2}|20\d{2})$/;
+/** Bare 4-digit year: "1888".."2035" — aligned with YEAR_RE, never matches quality tags like "1080p". */
+const BARE_YEAR_RE = /^(18[8-9]\d|19\d{2}|20[0-2]\d|203[0-5])$/;
 const BRACKET_RE = /[\(\[\{]([^\)\]\}]*)[\)\]\}]/g;
 
 /** Region markers that appear at the end of show titles (kept as hints, not stripped blindly). */
@@ -46,12 +51,28 @@ const BLACKLIST_PHRASES: RegExp[] = [
   /directors?[\s._-]*cut/gi,
   /dual[\s._-]*audio/gi,
   /extended[\s._-]*cut/gi,
+  /theatrical[\s._-]*(cut|edition|version)?/gi,
+  /final[\s._-]*cut/gi,
+  /unrated[\s._-]*(cut|edition|version)?/gi,
   /remastered[\s._-]*(edition|cut)?/gi,
+  /criterion[\s._-]*(collection|edition)?/gi,
+  /open[\s._-]*matte/gi,
   /dolby[\s._-]*(vision|atmos)/gi,
   /dts[\s._-]*hd[\s._-]*ma/gi,
   /dts[\s._-]*hd/gi,
   /ddp?[\s._-]*5\.1/gi,
   /ddp?[\s._-]*7\.1/gi,
+  /dd[\s._-]*(?:plus|\+)?[\s._-]*(?:5\.1|7\.1|2\.0)/gi,
+  /aac[\s._-]*(?:2\.0|5\.1|7\.1)/gi,
+  /(?:e[\s._-]*)?ac[\s._-]*3\b/gi,
+  /web[\s._-]*dl(?:[\s._-]*rip)?/gi,
+  /web[\s._-]*rip/gi,
+  /blu[\s._-]*ray/gi,
+  /bd[\s._-]*rip/gi,
+  /(?:10|8)[\s._-]*bits?/gi,
+  /hdr[\s._-]*10[\s._-]*(?:plus|\+)?/gi,
+  /hdr[\s._-]*x/gi,
+  /ver(?:sion)?[\s._-]*\d+(?:\.\d+)*/gi,
   // Codec spellings with separators: "H.264", "x-265", "h 264" (bare h264/x265 are token-blacklisted)
   /\b[hx][\s._-]*26[45]\b/gi,
   /\bavc\b|\bav1\b|\bhevc\b/gi,
@@ -61,18 +82,21 @@ const BLACKLIST_PHRASES: RegExp[] = [
 const BLACKLIST_TOKENS = new Set([
   // Quality / resolution
   "2160p", "1080p", "1080i", "720p", "576p", "480p", "360p", "4k", "uhd", "sdr", "hd",
-  // Source
+  // Source / streaming services
   "bluray", "blu", "ray", "bd", "brrip", "bdrip", "web", "webdl", "webrip", "webdlrip", "hdrip",
-  "dvdrip", "dvd", "hdtv", "pdvd", "remux", "bdremux", "rip",
+  "dvdrip", "dvd", "dvdr", "hdtv", "pdvd", "remux", "bdremux", "uhdrip", "rip",
+  "hdcam", "camrip", "telesync", "telecine", "dvdscr", "r5",
+  "nf", "amzn", "dsnp", "hmax", "atvp", "pcok", "pmtp", "hulu", "mubi",
   // Codec / dynamic range
-  "hevc", "h264", "h265", "x264", "x265", "avc", "av1", "10bit", "8bit", "hi10p", "hi10",
-  "dv", "hdr", "hdr10", "hdr10plus", "dolby", "vision", "atmos",
+  "hevc", "h264", "h265", "x264", "x265", "avc", "av1", "xvid", "divx", "10bit", "8bit", "hi10p", "hi10",
+  "dv", "dovi", "hdr", "hdr10", "hdr10plus", "hdr10+", "hlg", "dolby", "vision", "atmos", "bt2020", "yuv",
   // Audio
-  "truehd", "ddp", "dd", "ddplus", "ac3", "eac3", "aac", "flac", "dts", "ma", "lpcm",
+  "truehd", "ddp", "dd", "ddplus", "ac3", "eac3", "aac", "mp3", "opus", "vorbis", "flac", "dts", "ma", "lpcm", "pcm",
   "5.1", "7.1", "2.0", "1.0", "2ch", "6ch", "8ch", "dual", "audio",
   // Release meta
-  "repack", "proper", "extended", "remastered", "uncut", "complete", "final", "internal",
-  "fixed", "hybrid", "upscale", "upscaled", "multi", "subs", "subbed", "dubbed", "dub",
+  "repack", "proper", "extended", "remastered", "uncut", "unrated", "theatrical", "imax", "criterion",
+  "complete", "final", "internal", "fixed", "hybrid", "upscale", "upscaled", "multi", "subs", "subbed", "dubbed", "dub",
+  "readnfo", "dirfix", "subfix", "syncfix", "nfofix", "limited",
   "fanres", "sample", "proof", "obfuscated", "rarbg", "nogrp", "shento", "framestor",
   "decibel", "spacehd13", "chg", "eliit", "beyondhd", "tbn", "ryuuga", "subsplease",
   "horriblesubs", "erai", "judas", "ember", "coalgirls", "commie", "cunnysseur", "kuchikirukia",
@@ -81,6 +105,14 @@ const BLACKLIST_TOKENS = new Set([
   "hevcv",
 ]);
 
+/**
+ * Earliest technical release boundary used when a movie filename lacks a release year.
+ * Anything starting at this marker (quality, source, codec, trailing -GROUP) is cut off
+ * so unknown release groups (e.g. "-TEKNO3D") and trailing versions don't leak into titles.
+ */
+const RELEASE_CUTOFF_RE =
+  /(?:^|[\s._-])(2160p|1080p|1080i|720p|576p|480p|360p|4k|uhd|bluray|blu[\s._-]*ray|bdrip|brrip|web[\s._-]*dl|webdl|web[\s._-]*rip|webrip|hdrip|dvdrip|hdtv|remux|bdremux|uhdrip|open[\s._-]*matte|internal|hdr10?(?:\+|plus)?|hdr[\s._-]*x|dovi|dolby[\s._-]*(?:vision|atmos)|truehd|atmos|ddp?[\s._-]*(?:5\.1|7\.1)|dts[\s._-]*hd|x26[45]|h[\s._-]*26[45]|hevc|avc|av1)(?=[\s._-]|$)/i;
+
 function isBlacklistedToken(token: string): boolean {
   const t = token.toLowerCase().replace(/^[^a-z0-9.]+|[^a-z0-9.+]+$/gi, "");
   if (!t) return true;
@@ -88,10 +120,11 @@ function isBlacklistedToken(token: string): boolean {
   // Any resolution-style token (e.g. 1440p) and common audio channel patterns
   if (/^\d{3,4}p$/.test(t)) return true;
   if (/^[2-8]\.\d$/.test(t)) return true;
-  // Version tag: v2, v3, v4, etc.
-  if (/^v\d+$/i.test(t)) return true;
+  if (/^(aac|ddp?|dts)\d+(?:\.\d)?$/.test(t)) return true;
+  // Version tag: v2, v3, v1.0.4, etc.
+  if (/^v\d+(?:\.\d+)*$/i.test(t)) return true;
   // Release-group style trailing token (e.g. "-RARBG")
-  if (/^[a-z0-9]{2,}$/i.test(t) && /^(yify|esub|hdts|tc|cam|scr)$/.test(t)) return true;
+  if (/^[a-z0-9]{2,}$/i.test(t) && /^(yify|yts|esub|hdts|tc|cam|scr)$/.test(t)) return true;
   return false;
 }
 
@@ -318,7 +351,7 @@ function detectSeasonEpisode(base: string): Detection | null {
   const wordForm = detectWordFormSeasonEpisode(base);
   if (wordForm) return wordForm;
 
-  // S01E01, S01E01E02, S01E01-E02
+  // S01E01, S01E01E02, S01E01-E02, S01E01-02
   const seMatch = SEASON_EPISODE_RE.exec(base);
   if (seMatch) {
     const season = parseInt(seMatch[1], 10);
@@ -328,18 +361,31 @@ function detectSeasonEpisode(base: string): Detection | null {
     EXTRA_EPISODE_RE.lastIndex = 0;
     let extra: RegExpExecArray | null;
     while ((extra = EXTRA_EPISODE_RE.exec(tail)) !== null) {
-      episodes.push(parseInt(extra[1], 10));
+      const num = parseInt(extra[1] ?? extra[2], 10);
+      if (!(num >= 1900 && num <= 2099)) {
+        episodes.push(num);
+      }
     }
 
     return { season, episodes, matchIndex: seMatch.index };
   }
 
-  // 1x01 / 01x01
+  // 1x01 / 01x01 / 1x05-06
   const xMatch = X_FORMAT_RE.exec(base);
   if (xMatch) {
+    const season = parseInt(xMatch[1], 10);
+    const episodes = [parseInt(xMatch[2], 10)];
+    const tail = xMatch[3] ?? "";
+    const tailMatches = tail.matchAll(/[-~](?:\d{1,2}x)?(\d{2,3})/g);
+    for (const tm of tailMatches) {
+      const num = parseInt(tm[1], 10);
+      if (!(num >= 1900 && num <= 2099)) {
+        episodes.push(num);
+      }
+    }
     return {
-      season: parseInt(xMatch[1], 10),
-      episodes: [parseInt(xMatch[2], 10)],
+      season,
+      episodes,
       matchIndex: xMatch.index,
     };
   }
@@ -391,10 +437,57 @@ function detectSeasonEpisode(base: string): Detection | null {
   return null;
 }
 
-export function parseMediaFilename(filename: string): ParsedMedia {
-  const lastDot = filename.lastIndexOf(".");
-  const extension = lastDot !== -1 ? filename.slice(lastDot + 1).toLowerCase() : "";
-  const base = lastDot !== -1 ? filename.slice(0, lastDot) : filename;
+const STRUCTURAL_FOLDER_RE =
+  /^(?:bdmv|stream|certificate|video_ts|audio_ts|subs?|subtitles?|captions?|samples?|extras?|bonus|featurettes?|ncops?|nceds?|trailers?|screens?|disc\s*\d+|cd\s*\d+)$/i;
+const SEASON_FOLDER_RE = /^(?:season[\s._-]*(\d{1,2})|s(\d{1,2})|specials)$/i;
+const GENERIC_TITLE_RE =
+  /^(?:unknown media|unknown show|movie|video|film|feature|clip|part[\s._-]*\d+|\d{1,4})$/i;
+const LEAF_EPISODE_NUMBER_RE = /^\s*(?:ep?[\s._-]*)?(\d{1,3})(?:v\d+)?(?:\s*[-._]\s*.*|$)/i;
+
+function extractYearAndCutoff(
+  source: string,
+  bracketYear?: string,
+  bracketYearIndex?: number
+): { year?: string; titleCutIndex?: number } {
+  const yearMatches: RegExpExecArray[] = [];
+  let match: RegExpExecArray | null;
+  YEAR_RE.lastIndex = 0;
+  while ((match = YEAR_RE.exec(source)) !== null) {
+    // Skip matches at index 0 so titles starting with a year ("2001 A Space Odyssey", "1923") aren't cut.
+    if (match.index > 0) yearMatches.push(match);
+  }
+
+  const lastBareYear = yearMatches.length > 0 ? yearMatches[yearMatches.length - 1] : null;
+  const hasBracketYear =
+    Boolean(bracketYear) &&
+    bracketYearIndex !== undefined &&
+    bracketYearIndex > 0 &&
+    bracketYearIndex <= source.length;
+
+  if (lastBareYear && hasBracketYear) {
+    if (lastBareYear.index > bracketYearIndex!) {
+      return { year: lastBareYear[1], titleCutIndex: lastBareYear.index };
+    }
+    return { year: bracketYear, titleCutIndex: bracketYearIndex };
+  }
+  if (lastBareYear) {
+    return { year: lastBareYear[1], titleCutIndex: lastBareYear.index };
+  }
+  if (hasBracketYear) {
+    return { year: bracketYear, titleCutIndex: bracketYearIndex };
+  }
+  return {};
+}
+
+function normalizeForMatch(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function parseSingleFilename(filename: string): ParsedMedia {
+  const leafName = filename.split("/").pop() || filename;
+  const lastDot = leafName.lastIndexOf(".");
+  const extension = lastDot > 0 ? leafName.slice(lastDot + 1).toLowerCase() : "";
+  const base = lastDot > 0 ? leafName.slice(0, lastDot) : leafName;
 
   // 1. Extract bracket groups: "(2021)" kept as year hint, "[Cunnysseur]" discarded.
   const { cleaned: baseNoBrackets, bracketYear, bracketYearIndex } = extractBrackets(base);
@@ -403,16 +496,23 @@ export function parseMediaFilename(filename: string): ParsedMedia {
   const detection = detectSeasonEpisode(baseNoBrackets);
 
   if (detection) {
-    const rawTitle = baseNoBrackets.slice(0, detection.matchIndex);
-    const keptTokens = stripBlacklistedTokens(rawTitle);
+    const rawTitleSlice = baseNoBrackets.slice(0, detection.matchIndex);
+    const { year: cutYear, titleCutIndex } = extractYearAndCutoff(
+      rawTitleSlice,
+      bracketYear,
+      bracketYearIndex
+    );
+    const titleSource =
+      titleCutIndex !== undefined ? rawTitleSlice.slice(0, titleCutIndex) : rawTitleSlice;
+    const keptTokens = stripBlacklistedTokens(titleSource);
     const { tokens, region } = extractRegion(keptTokens);
-    const title = joinTokens(tokens) || cleanTitle(rawTitle) || "Unknown Show";
+    const title = joinTokens(tokens) || cleanTitle(titleSource) || "Unknown Show";
+    const year = cutYear ?? bracketYear;
 
     return {
       mediaType: "tv",
       title,
-      // TV releases often carry the (first-air) year in brackets: "Rome (2005) Season 1 ..."
-      ...(bracketYear ? { year: bracketYear } : {}),
+      ...(year ? { year } : {}),
       ...(region ? { region } : {}),
       season: detection.season,
       episodes: detection.episodes,
@@ -421,41 +521,20 @@ export function parseMediaFilename(filename: string): ParsedMedia {
     };
   }
 
-  // 3. Movie path: find year markers on the bracket-cleaned base.
-  let yearMatches: RegExpExecArray[] = [];
-  let match: RegExpExecArray | null;
-  YEAR_RE.lastIndex = 0;
-  while ((match = YEAR_RE.exec(baseNoBrackets)) !== null) {
-    yearMatches.push(match);
-  }
+  // 3. Movie / unclassified path: find year markers first, then technical release cutoff.
+  const yearRes = extractYearAndCutoff(baseNoBrackets, bracketYear, bracketYearIndex);
+  const year = yearRes.year;
+  let titleCutIndex = yearRes.titleCutIndex;
 
-  // Filter out year matches at the very beginning of the string (index 0)
-  // to avoid truncating titles that start with a year (e.g. 2001 A Space Odyssey)
-  yearMatches = yearMatches.filter((m) => m.index > 0);
-
-  // Take the LAST year match found before extension/quality tags.
-  // Compare bare year vs bracket year: release years canonically follow the title,
-  // so take whichever year appeared latest in the filename.
-  const lastBareYear = yearMatches.length > 0 ? yearMatches[yearMatches.length - 1] : null;
-  const hasBracketYear = bracketYear && bracketYearIndex !== undefined && bracketYearIndex > 0;
-
-  let year: string | undefined;
-  let titleCutIndex: number | undefined;
-
-  if (lastBareYear && hasBracketYear) {
-    if (lastBareYear.index > bracketYearIndex) {
-      year = lastBareYear[1];
-      titleCutIndex = lastBareYear.index;
-    } else {
-      year = bracketYear;
-      titleCutIndex = bracketYearIndex;
+  if (titleCutIndex === undefined) {
+    RELEASE_CUTOFF_RE.lastIndex = 0;
+    const cutoffMatch = RELEASE_CUTOFF_RE.exec(baseNoBrackets);
+    if (cutoffMatch && cutoffMatch.index > 0) {
+      const candidatePrefix = baseNoBrackets.slice(0, cutoffMatch.index);
+      if (stripBlacklistedTokens(candidatePrefix).length > 0) {
+        titleCutIndex = cutoffMatch.index;
+      }
     }
-  } else if (lastBareYear) {
-    year = lastBareYear[1];
-    titleCutIndex = lastBareYear.index;
-  } else if (hasBracketYear) {
-    year = bracketYear;
-    titleCutIndex = bracketYearIndex;
   }
 
   const titleSource = titleCutIndex !== undefined ? baseNoBrackets.slice(0, titleCutIndex) : baseNoBrackets;
@@ -471,4 +550,138 @@ export function parseMediaFilename(filename: string): ParsedMedia {
     extension,
     originalFilename: filename,
   };
+}
+
+function parseFolderCandidate(rawName: string): ParsedMedia {
+  // Folder / torrent names do not end in a video file extension; neutralize trailing dots before parsing.
+  const cleaned = rawName.trim();
+  const baseOnly = `${cleaned}.mkv`;
+  return parseSingleFilename(baseOnly);
+}
+
+/**
+ * Parse a media filename into Movie, TV, or Other metadata.
+ * When `context.remotePath` or `context.torrentName` is provided (or when `filename` itself
+ * includes `/` directory segments), parent folder and torrent context enrich generic leaf names
+ * like `Season 2/03 - Bit by a Dead Bee.mkv` or `Inception (2010)/Inception.mkv`.
+ */
+export function parseMediaFilename(filename: string, context?: ParseContext): ParsedMedia {
+  const effectivePath = context?.remotePath ?? (filename.includes("/") ? filename : undefined);
+  const leaf = parseSingleFilename(filename);
+
+  const candidates: string[] = [];
+  if (effectivePath) {
+    const parts = effectivePath.split("/").filter(Boolean);
+    if (parts.length > 1) {
+      // Nearest parent folder first, skipping the leaf filename at parts[parts.length - 1]
+      for (let i = parts.length - 2; i >= 0; i--) {
+        candidates.push(parts[i]);
+      }
+    }
+  }
+  if (context?.torrentName && context.torrentName.trim()) {
+    candidates.push(context.torrentName.trim());
+  }
+
+  if (candidates.length === 0) return leaf;
+
+  let folderSeason: number | undefined;
+  const folderParsedList: ParsedMedia[] = [];
+
+  for (const cand of candidates) {
+    const seasonMatch = SEASON_FOLDER_RE.exec(cand.trim());
+    if (seasonMatch) {
+      if (folderSeason === undefined) {
+        folderSeason = seasonMatch[1]
+          ? parseInt(seasonMatch[1], 10)
+          : seasonMatch[2]
+          ? parseInt(seasonMatch[2], 10)
+          : 0; // "Specials"
+      }
+      continue;
+    }
+    if (STRUCTURAL_FOLDER_RE.test(cand.trim())) continue;
+    folderParsedList.push(parseFolderCandidate(cand));
+  }
+
+  if (folderParsedList.length === 0) {
+    if (leaf.mediaType === "tv" && folderSeason !== undefined && leaf.season === 1) {
+      return { ...leaf, season: folderSeason };
+    }
+    return leaf;
+  }
+
+  const bestTvParent = folderParsedList.find((p) => p.mediaType === "tv" && !GENERIC_TITLE_RE.test(p.title));
+  const bestMovieParent = folderParsedList.find((p) => p.mediaType === "movie" && !GENERIC_TITLE_RE.test(p.title));
+  const bestNamedParent =
+    bestTvParent ||
+    bestMovieParent ||
+    folderParsedList.find((p) => !GENERIC_TITLE_RE.test(p.title));
+
+  // Case 1: Leaf already parsed as TV
+  if (leaf.mediaType === "tv") {
+    const hasGenericTitle = leaf.title === "Unknown Show" || GENERIC_TITLE_RE.test(leaf.title);
+    let updated = { ...leaf };
+
+    if (hasGenericTitle && bestNamedParent) {
+      updated.title = bestNamedParent.title;
+      if (!updated.year && bestNamedParent.year) updated.year = bestNamedParent.year;
+      if (!updated.region && bestNamedParent.region) updated.region = bestNamedParent.region;
+      if (folderSeason !== undefined && updated.season === 1) {
+        updated.season = folderSeason;
+      } else if (bestTvParent?.season !== undefined && updated.season === 1) {
+        updated.season = bestTvParent.season;
+      }
+    } else if (!updated.year && bestTvParent) {
+      if (normalizeForMatch(updated.title) === normalizeForMatch(bestTvParent.title)) {
+        if (bestTvParent.year) updated.year = bestTvParent.year;
+        if (!updated.region && bestTvParent.region) updated.region = bestTvParent.region;
+      }
+    }
+    return updated;
+  }
+
+  // Case 2: Leaf parsed as "other" (e.g. "01.mkv", "03 - Title.mkv", "Inception.mkv", "movie.mkv")
+  if (leaf.mediaType === "other") {
+    const leafBase = (filename.split("/").pop() || filename).replace(/\.[^.]+$/, "");
+    const { cleaned: leafNoBrackets } = extractBrackets(leafBase);
+    const epNumMatch = LEAF_EPISODE_NUMBER_RE.exec(leafNoBrackets);
+
+    // 2a. Numeric/episode leaf inside a TV folder or season folder (e.g. "Show/Season 2/03.mkv", "Show S01/01.mkv")
+    if (epNumMatch && (bestTvParent || folderSeason !== undefined) && bestNamedParent) {
+      const epNum = parseInt(epNumMatch[1], 10);
+      if (!(epNum >= 1900 && epNum <= 2099)) {
+        return {
+          ...leaf,
+          mediaType: "tv",
+          title: (bestTvParent || bestNamedParent).title,
+          ...((bestTvParent || bestNamedParent).year ? { year: (bestTvParent || bestNamedParent).year } : {}),
+          ...((bestTvParent || bestNamedParent).region ? { region: (bestTvParent || bestNamedParent).region } : {}),
+          season: folderSeason ?? bestTvParent?.season ?? 1,
+          episodes: [epNum],
+        };
+      }
+    }
+
+    // 2b. Generic leaf filename (e.g. "movie.mkv", "video.mkv") inside named folder
+    if (GENERIC_TITLE_RE.test(leaf.title) && bestNamedParent) {
+      return {
+        ...bestNamedParent,
+        extension: leaf.extension,
+        originalFilename: filename,
+      };
+    }
+
+    // 2c. Named yearless leaf matching a Movie parent folder (e.g. "Inception (2010)/Inception.mkv")
+    if (bestMovieParent && normalizeForMatch(leaf.title) === normalizeForMatch(bestMovieParent.title)) {
+      return {
+        ...leaf,
+        mediaType: "movie",
+        year: bestMovieParent.year,
+        ...(!leaf.region && bestMovieParent.region ? { region: bestMovieParent.region } : {}),
+      };
+    }
+  }
+
+  return leaf;
 }
