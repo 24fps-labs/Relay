@@ -11,7 +11,7 @@ import {
   updateAccountSyncTime,
   updateAccountUpdatedTime,
 } from "../lib/db";
-import { isFileEligible } from "../lib/sync";
+import { isFileEligible, isVideoFile } from "../lib/sync";
 import { acquireLock, releaseLock, isLocked, isAccountSyncing } from "../lib/in-flight";
 
 describe("Sync Engine Diff & Metadata Preservation Suite", () => {
@@ -51,6 +51,14 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
       expect(isFileEligible("movie.nfo", 1024)).toBe(false);
       expect(isFileEligible("movie.txt", 1024)).toBe(false);
       expect(isFileEligible("movie.exe", 600 * 1024 * 1024)).toBe(false);
+      expect(isFileEligible("movie.m2ts", 600 * 1024 * 1024)).toBe(false);
+    });
+
+    it("rejects non-allowlisted extensions regardless of video/* mimetype", () => {
+      expect(isVideoFile("movie.m2ts")).toBe(false);
+      expect(isVideoFile("movie.mts")).toBe(false);
+      expect(isVideoFile("movie.divx")).toBe(false);
+      expect(isVideoFile("movie.mkv")).toBe(true);
     });
 
     it("rejects files under the minimum size threshold (unless sample threshold applies)", () => {

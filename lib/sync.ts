@@ -44,10 +44,9 @@ import {
   type TmdbSearchOutcome,
 } from "./tmdb";
 
-export function isVideoFile(filename: string, mimetype?: string): boolean {
-  // Prefer mimetype check if available
-  if (mimetype && mimetype.startsWith("video/")) return true;
-  // Fallback to extension check
+// Extension-based only: a `video/*` MIME type from TorBox must not let
+// non-allowlisted extensions (e.g. .m2ts, .mts, .divx) through.
+export function isVideoFile(filename: string): boolean {
   const ext = filename.split(".").pop()?.toLowerCase() || "";
   return VIDEO_EXTENSIONS.has(ext);
 }
@@ -55,7 +54,6 @@ export function isVideoFile(filename: string, mimetype?: string): boolean {
 export function isFileEligible(
   filename: string,
   size: number,
-  mimetype?: string,
   skipSizeFilter = false
 ): boolean {
   if (!skipSizeFilter) {
@@ -70,7 +68,7 @@ export function isFileEligible(
     return false;
   }
 
-  if (!isVideoFile(filename, mimetype)) {
+  if (!isVideoFile(filename)) {
     return false;
   }
 
@@ -274,7 +272,7 @@ export async function buildFileRecord(
   const shortName = file.short_name || null;
   const mimeType = file.mimetype || "application/octet-stream";
 
-  if (!isVideoFile(filename, file.mimetype)) {
+  if (!isVideoFile(filename)) {
     // Non-video file — skip entirely, do not add to database
     return null;
   }
@@ -479,7 +477,7 @@ export async function syncAccount(
         const filename = file.short_name || remotePath.split("/").pop() || remotePath;
 
         // Check file eligibility before doing any expensive parsing or network calls
-        if (!isFileEligible(filename, file.size, file.mimetype)) {
+        if (!isFileEligible(filename, file.size)) {
           continue;
         }
 
