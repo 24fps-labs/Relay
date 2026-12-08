@@ -1,4 +1,5 @@
 export const SEARCH_HISTORY_STORAGE_KEY = "relay-search-history";
+export const LIBRARY_SEARCH_HISTORY_STORAGE_KEY = "relay-library-search-history";
 export const SEARCH_HISTORY_LIMIT = 20;
 
 /**
@@ -33,20 +34,20 @@ export function addSearchHistoryEntry(
   return sanitizeSearchHistory([query, ...history], limit);
 }
 
-export function readSearchHistory(): string[] {
+export function readSearchHistory(key = SEARCH_HISTORY_STORAGE_KEY): string[] {
   if (typeof window === "undefined") return [];
   try {
-    const stored = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+    const stored = localStorage.getItem(key);
     return stored ? sanitizeSearchHistory(JSON.parse(stored)) : [];
   } catch {
     return [];
   }
 }
 
-export function writeSearchHistory(history: string[]): void {
+export function writeSearchHistory(history: string[], key = SEARCH_HISTORY_STORAGE_KEY): void {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(history));
+    localStorage.setItem(key, JSON.stringify(history));
   } catch {
     // ignore storage errors
   }

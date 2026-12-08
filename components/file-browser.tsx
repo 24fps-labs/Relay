@@ -22,6 +22,12 @@ import { toast } from "sonner";
 import { useFileStore } from "@/lib/store";
 import { getCachedData, setCachedData, clearLibraryCache } from "@/lib/library-cache";
 import { safeParseJson } from "@/lib/utils";
+import {
+  LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
+  addSearchHistoryEntry,
+  readSearchHistory,
+  writeSearchHistory,
+} from "@/lib/search-history";
 
 const SEARCH_DEBOUNCE_MS = 700;
 
@@ -77,6 +83,21 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
   // Let the (potentially large) filtered list render at low priority so it
   // never blocks typing/backspacing in the search input.
   const deferredSearchQuery = useDeferredValue(appliedSearchQuery);
+
+  // Recent library searches, surfaced via the input's datalist. The grids
+  // filter as you type, so a search is recorded once it's committed (Enter or
+  // leaving the input) rather than on every keystroke. Loaded on focus so SSR
+  // markup stays empty and other tabs' searches show up.
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+
+  const recordSearch = (q: string) => {
+    if (!q.trim()) return;
+    // Re-read storage so searches made in other tabs aren't overwritten.
+    const next = addSearchHistoryEntry(readSearchHistory(LIBRARY_SEARCH_HISTORY_STORAGE_KEY), q);
+    writeSearchHistory(next, LIBRARY_SEARCH_HISTORY_STORAGE_KEY);
+    setSearchHistory(next);
+  };
+
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
 
   const handleSelectShow = useCallback((title: string) => {
@@ -470,8 +491,19 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
                   placeholder={`Search ${activeTab === "movies" ? "movies" : activeTab === "tv" ? "TV shows" : "files"}...`}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 h-9 bg-muted border-0 focus-visible:ring-1 focus-visible:ring-primary/50 text-xs rounded-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.1)] transition-all"
+                  onFocus={() => setSearchHistory(readSearchHistory(LIBRARY_SEARCH_HISTORY_STORAGE_KEY))}
+                  onBlur={() => recordSearch(searchQuery)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") recordSearch(searchQuery);
+                  }}
+                  list="library-search-history"
+                  className="pl-9 h-9 bg-muted border-0 focus-visible:ring-1 focus-visible:ring-primary/50 text-xs rounded-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.1)] transition-all [&::-webkit-calendar-picker-indicator]:hidden!"
                 />
+                <datalist id="library-search-history">
+                  {searchHistory.map((q) => (
+                    <option key={q} value={q} />
+                  ))}
+                </datalist>
               </div>
             </>
           )}
