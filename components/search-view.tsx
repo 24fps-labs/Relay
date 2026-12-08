@@ -26,6 +26,11 @@ import { useFileStore } from "@/lib/store";
 import { useAddQueueStore } from "@/lib/queue-store";
 import { parseInput } from "@/tor_sources/magnet";
 import { formatBytes } from "@/lib/utils";
+import {
+  addSearchHistoryEntry,
+  readSearchHistory,
+  writeSearchHistory,
+} from "@/lib/search-history";
 import { toast } from "sonner";
 
 // --- Types ---
@@ -91,6 +96,18 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
   const abortControllerRef = useRef<AbortController | null>(null);
   const [completedSources, setCompletedSources] = useState(0);
   const [totalSources, setTotalSources] = useState(0);
+
+  // Recent searches (persisted locally, surfaced via the input's datalist).
+  // Loaded on focus rather than on mount so SSR markup stays empty and
+  // searches made in other tabs show up.
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+
+  const recordSearch = (q: string) => {
+    // Re-read storage so searches made in other tabs aren't overwritten.
+    const next = addSearchHistoryEntry(readSearchHistory(), q);
+    writeSearchHistory(next);
+    setSearchHistory(next);
+  };
 
   const handleCancelSearch = async () => {
     if (abortControllerRef.current) {
@@ -167,7 +184,8 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
 
   const handleSearch = async () => {
     if (!query.trim() || isMagnet) return;
-    
+    recordSearch(query);
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -373,15 +391,22 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onFocus={() => setSearchHistory(readSearchHistory())}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   isMagnet ? handleCheckMagnet() : handleSearch();
                 }
               }}
               placeholder={isMagnet ? "Magnet link detected — click Check Cache" : "Search torrents or paste a magnet link..."}
-              className="w-full pl-10 pr-32 py-3 rounded-xl bg-muted/30 border border-border/50 text-sm placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary/40 transition-all"
+              className="w-full pl-10 pr-32 py-3 rounded-xl bg-muted/30 border border-border/50 text-sm placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary/40 transition-all [&::-webkit-calendar-picker-indicator]:hidden!"
               autoFocus
+              list="search-history"
             />
+            <datalist id="search-history">
+              {searchHistory.map((q) => (
+                <option key={q} value={q} />
+              ))}
+            </datalist>
             <Button
               onClick={isMagnet ? handleCheckMagnet : handleSearch}
               disabled={!query.trim() || searchStatus === "searching"}
