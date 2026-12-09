@@ -22,21 +22,18 @@ import { toast } from "sonner";
 import { useFileStore } from "@/lib/store";
 import { getCachedData, setCachedData, clearLibraryCache } from "@/lib/library-cache";
 import { safeParseJson } from "@/lib/utils";
-import {
-  LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
-  addSearchHistoryEntry,
-  readSearchHistory,
-  writeSearchHistory,
-} from "@/lib/search-history";
+import { LIBRARY_SEARCH_HISTORY_STORAGE_KEY } from "@/lib/search-history";
+import { SearchHistoryDropdown, useSearchHistoryDropdown } from "@/components/search-history-dropdown";
 
 const SEARCH_DEBOUNCE_MS = 700;
 
 /**
  * Debounces the search query passed down to the grids so that rapid typing
  * doesn't repeatedly re-filter (and remount cards) on every keystroke.
- * Clearing the query is applied immediately.
+ * Clearing the query is applied immediately. The returned setter applies a
+ * value right away (e.g. when a search is committed) without waiting.
  */
-function useDebouncedSearch(query: string, delayMs: number): string {
+function useDebouncedSearch(query: string, delayMs: number): [string, (value: string) => void] {
   const [debounced, setDebounced] = useState(query);
 
   useEffect(() => {
@@ -46,7 +43,7 @@ function useDebouncedSearch(query: string, delayMs: number): string {
     return () => clearTimeout(timeoutId);
   }, [query, delayMs]);
 
-  return query === "" ? "" : debounced;
+  return [query === "" ? "" : debounced, setDebounced];
 }
 
 interface FileBrowserProps {
@@ -77,25 +74,31 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
 
   const [isLoading, setIsLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const debouncedSearchQuery = useDebouncedSearch(searchQuery, SEARCH_DEBOUNCE_MS);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useDebouncedSearch(searchQuery, SEARCH_DEBOUNCE_MS);
   // An empty search should clear results instantly instead of waiting for the debounce.
   const appliedSearchQuery = searchQuery.trim() === "" ? "" : debouncedSearchQuery;
   // Let the (potentially large) filtered list render at low priority so it
   // never blocks typing/backspacing in the search input.
   const deferredSearchQuery = useDeferredValue(appliedSearchQuery);
 
-  // Recent library searches, surfaced via the input's datalist. The grids
-  // filter as you type, so a search is recorded once it's committed (Enter or
-  // leaving the input) rather than on every keystroke. Loaded on focus so SSR
-  // markup stays empty and other tabs' searches show up.
-  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  // Recent library searches, shown in a dropdown under the search bar. The
+  // grids filter as you type, so a search is recorded once it's committed
+  // (picking a suggestion, Enter, or leaving the input) rather than on every
+  // keystroke.
+  const historyDropdown = useSearchHistoryDropdown({
+    storageKey: LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
+    query: searchQuery,
+    onSelect: (q) => {
+      setSearchQuery(q);
+      commitSearch(q);
+    },
+  });
 
-  const recordSearch = (q: string) => {
-    if (!q.trim()) return;
-    // Re-read storage so searches made in other tabs aren't overwritten.
-    const next = addSearchHistoryEntry(readSearchHistory(LIBRARY_SEARCH_HISTORY_STORAGE_KEY), q);
-    writeSearchHistory(next, LIBRARY_SEARCH_HISTORY_STORAGE_KEY);
-    setSearchHistory(next);
+  // Apply a committed search to the grids right away (skipping the typing
+  // debounce) and remember it.
+  const commitSearch = (q: string) => {
+    setDebouncedSearchQuery(q);
+    historyDropdown.record(q);
   };
 
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
@@ -489,21 +492,30 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
                 <Input
                   id="global-search-input"
                   placeholder={`Search ${activeTab === "movies" ? "movies" : activeTab === "tv" ? "TV shows" : "files"}...`}
+                  {...historyDropdown.inputProps}
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onFocus={() => setSearchHistory(readSearchHistory(LIBRARY_SEARCH_HISTORY_STORAGE_KEY))}
-                  onBlur={() => recordSearch(searchQuery)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") recordSearch(searchQuery);
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    if (!historyDropdown.isOpen) historyDropdown.open();
                   }}
-                  list="library-search-history"
-                  className="pl-9 h-9 bg-muted border-0 focus-visible:ring-1 focus-visible:ring-primary/50 text-xs rounded-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.1)] transition-all [&::-webkit-calendar-picker-indicator]:hidden!"
+                  onFocus={historyDropdown.open}
+                  onClick={() => {
+                    if (!historyDropdown.isOpen) historyDropdown.open();
+                  }}
+                  onBlur={() => {
+                    historyDropdown.close();
+                    historyDropdown.record(searchQuery);
+                  }}
+                  onKeyDown={(e) => {
+                    if (historyDropdown.handleKeyDown(e)) return;
+                    if (e.key === "Enter" && searchQuery.trim()) {
+                      commitSearch(searchQuery);
+                      historyDropdown.close();
+                    }
+                  }}
+                  className="pl-9 h-9 bg-muted border-0 focus-visible:ring-1 focus-visible:ring-primary/50 text-xs rounded-xl shadow-[inset_0_1px_2px_rgba(0,0,0,0.1)] transition-all"
                 />
-                <datalist id="library-search-history">
-                  {searchHistory.map((q) => (
-                    <option key={q} value={q} />
-                  ))}
-                </datalist>
+                <SearchHistoryDropdown dropdown={historyDropdown} className="text-xs" />
               </div>
             </>
           )}
