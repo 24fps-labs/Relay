@@ -3,7 +3,10 @@ import {
   LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
   SEARCH_HISTORY_STORAGE_KEY,
   addSearchHistoryEntry,
+  filterSearchHistory,
+  moveSearchHistoryHighlight,
   readSearchHistory,
+  removeSearchHistoryEntry,
   sanitizeSearchHistory,
   writeSearchHistory,
 } from "../lib/search-history";
@@ -85,5 +88,57 @@ describe("read/writeSearchHistory", () => {
   test("returns an empty list for corrupt stored data", () => {
     (g.localStorage as Storage).setItem(LIBRARY_SEARCH_HISTORY_STORAGE_KEY, "{not json");
     expect(readSearchHistory(LIBRARY_SEARCH_HISTORY_STORAGE_KEY)).toEqual([]);
+  });
+});
+
+describe("removeSearchHistoryEntry", () => {
+  test("removes the matching entry case-insensitively and keeps the order", () => {
+    expect(removeSearchHistoryEntry(["Heat", "Dune", "Arrival"], " dune ")).toEqual(["Heat", "Arrival"]);
+  });
+
+  test("leaves the history unchanged when nothing matches", () => {
+    expect(removeSearchHistoryEntry(["Heat", "Dune"], "Arrival")).toEqual(["Heat", "Dune"]);
+  });
+});
+
+describe("filterSearchHistory", () => {
+  const history = ["Dune Part Two", "Arrival", "dune", "Heat"];
+
+  test("returns every entry, most recent first, for an empty or blank query", () => {
+    expect(filterSearchHistory(history, "")).toEqual(history);
+    expect(filterSearchHistory(history, "   ")).toEqual(history);
+  });
+
+  test("keeps entries containing the query, case-insensitively, in history order", () => {
+    expect(filterSearchHistory(history, "DUNE")).toEqual(["Dune Part Two", "dune"]);
+    expect(filterSearchHistory(history, " rri ")).toEqual(["Arrival"]);
+  });
+
+  test("returns nothing when no entry matches", () => {
+    expect(filterSearchHistory(history, "Alien")).toEqual([]);
+  });
+});
+
+describe("moveSearchHistoryHighlight", () => {
+  test("ArrowDown walks the list and wraps back to the input", () => {
+    expect(moveSearchHistoryHighlight(-1, 3, 1)).toBe(0);
+    expect(moveSearchHistoryHighlight(0, 3, 1)).toBe(1);
+    expect(moveSearchHistoryHighlight(2, 3, 1)).toBe(-1);
+  });
+
+  test("ArrowUp goes from the input to the last entry and back up", () => {
+    expect(moveSearchHistoryHighlight(-1, 3, -1)).toBe(2);
+    expect(moveSearchHistoryHighlight(1, 3, -1)).toBe(0);
+    expect(moveSearchHistoryHighlight(0, 3, -1)).toBe(-1);
+  });
+
+  test("treats an out-of-range highlight (e.g. after a removal) as none", () => {
+    expect(moveSearchHistoryHighlight(5, 3, 1)).toBe(0);
+    expect(moveSearchHistoryHighlight(5, 3, -1)).toBe(2);
+  });
+
+  test("never highlights anything when there are no suggestions", () => {
+    expect(moveSearchHistoryHighlight(-1, 0, 1)).toBe(-1);
+    expect(moveSearchHistoryHighlight(0, 0, -1)).toBe(-1);
   });
 });
