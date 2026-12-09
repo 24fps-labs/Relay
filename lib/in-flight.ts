@@ -54,6 +54,17 @@ export function abortLock(key: string): boolean {
     return true;
 }
 
+/** Abort and remove every active lock whose key starts with `prefix`. */
+export function abortLocksWithPrefix(prefix: string): number {
+    let count = 0;
+    for (const key of Array.from(inFlightLocks.keys())) {
+        if (key.startsWith(prefix) && abortLock(key)) {
+            count++;
+        }
+    }
+    return count;
+}
+
 export function isLocked(key: string): boolean {
     return inFlightLocks.has(key);
 }

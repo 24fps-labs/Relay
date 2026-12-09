@@ -21,6 +21,7 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const query = searchParams.get("q");
     const sourcesParam = searchParams.get("sources");
+    const searchId = searchParams.get("searchId")?.trim();
 
     if (!query || query.trim().length === 0) {
       return NextResponse.json({ error: "Missing 'q' parameter" }, { status: 400 });
@@ -34,12 +35,20 @@ export async function GET(request: Request) {
       return NextResponse.json({ results: [], errors: [] });
     }
 
-    const lockKey = `${session.userId}:search`;
-    abortLock(lockKey); // Cancel any previous running search
+    // Scope the lock by searchId when provided so tabbed parallel searches do not abort each other.
+    const lockKey = searchId ? `${session.userId}:search:${searchId}` : `${session.userId}:search`;
+    abortLock(lockKey);
     const controller = acquireLock(lockKey);
     
     if (!controller) {
       return NextResponse.json({ error: "Could not acquire search lock" }, { status: 409 });
+    }
+
+    const onRequestAbort = () => controller.abort();
+    if (request.signal.aborted) {
+      controller.abort();
+    } else {
+      request.signal.addEventListener("abort", onRequestAbort, { once: true });
     }
 
     const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -102,6 +111,7 @@ export async function GET(request: Request) {
           sendEvent("done", { totalSources: activeSources.length });
         } finally {
           clearTimeout(timeout);
+          request.signal.removeEventListener("abort", onRequestAbort);
           releaseLock(lockKey, controller);
           try {
             controllerStream.close();
@@ -110,6 +120,7 @@ export async function GET(request: Request) {
       },
       cancel() {
         clearTimeout(timeout);
+        request.signal.removeEventListener("abort", onRequestAbort);
         controller.abort();
         releaseLock(lockKey, controller);
       }
