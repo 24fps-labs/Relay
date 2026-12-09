@@ -5,6 +5,7 @@ import {
   Search,
   HardDrive,
   Loader2,
+  X,
   XCircle,
   CheckCircle2,
   Plus,
@@ -25,43 +26,21 @@ import { QueueHub } from "@/components/queue-hub";
 import { useFileStore } from "@/lib/store";
 import { useAddQueueStore } from "@/lib/queue-store";
 import { parseInput } from "@/tor_sources/magnet";
-import { formatBytes } from "@/lib/utils";
+import { cn, formatBytes } from "@/lib/utils";
 import { SEARCH_HISTORY_STORAGE_KEY } from "@/lib/search-history";
 import { SearchHistoryDropdown, useSearchHistoryDropdown } from "@/components/search-history-dropdown";
+import {
+  addSearchTab,
+  applySourceEventToTab,
+  closeSearchTab,
+  createSearchTab,
+  updateSearchTab,
+  type CachedFileInfo,
+  type SearchResult,
+  type SearchTab,
+  type SearchTabsState,
+} from "@/lib/search-tabs";
 import { toast } from "sonner";
-
-// --- Types ---
-
-interface CachedFileInfo {
-  id: number;
-  name: string;
-  size: number;
-  short_name: string;
-  mimetype: string;
-}
-
-interface CachedTorrentResult {
-  name: string;
-  size: number;
-  hash: string;
-  files: CachedFileInfo[];
-}
-
-interface SearchResult {
-  infoHash: string;
-  name: string;
-  sizeBytes: number;
-  seeders: number;
-  leechers: number;
-  numFiles?: number;
-  source: string;
-  magnet: string;
-  added?: number;
-  reportsHealth: boolean;
-}
-
-type SearchStatus = "idle" | "searching" | "results" | "error";
-type CacheStatus = "idle" | "checking" | "cached" | "not-cached";
 
 // --- Helpers ---
 
@@ -85,14 +64,35 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
   const { activeAccountId } = useFileStore();
   const { getHashStatus, getAccountStatuses } = useAddQueueStore();
 
-  // Search state
+  // Search & tabbed parallel search state
   const [query, setQuery] = useState("");
-  const [searchStatus, setSearchStatus] = useState<SearchStatus>("idle");
-  const [results, setResults] = useState<SearchResult[]>([]);
-  const [searchErrors, setSearchErrors] = useState<{ sourceId: string; error: string }[]>([]);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const [completedSources, setCompletedSources] = useState(0);
-  const [totalSources, setTotalSources] = useState(0);
+  const [tabState, setTabState] = useState<SearchTabsState>({ tabs: [], activeTabId: null });
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const tablistRef = useRef<HTMLDivElement | null>(null);
+  const tabSeqRef = useRef(0);
+
+  const nextTabId = () => `tab-${Date.now()}-${++tabSeqRef.current}`;
+
+  const activeTab = useMemo(() => {
+    if (tabState.tabs.length === 0) return null;
+    return tabState.tabs.find((t) => t.id === tabState.activeTabId) ?? tabState.tabs[tabState.tabs.length - 1];
+  }, [tabState]);
+
+  useEffect(() => {
+    tablistRef.current
+      ?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tabState.activeTabId, tabState.tabs.length]);
+
+  useEffect(() => {
+    const controllers = abortControllersRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
 
   // Recent searches, shown in a dropdown under the search bar.
   const historyDropdown = useSearchHistoryDropdown({
@@ -104,19 +104,35 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
     },
   });
 
-  const handleCancelSearch = async () => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+  const selectTab = (tabId: string) => {
+    setTabState((prev) => (prev.activeTabId === tabId ? prev : { ...prev, activeTabId: tabId }));
+  };
+
+  const closeTab = (tabId: string) => {
+    const controller = abortControllersRef.current.get(tabId);
+    if (controller) {
+      controller.abort();
+      abortControllersRef.current.delete(tabId);
     }
-    setSearchStatus("results");
+    setTabState((prev) => closeSearchTab(prev, tabId));
+  };
+
+  const handleCancelSearch = async (tabId: string) => {
+    const controller = abortControllersRef.current.get(tabId);
+    if (controller) {
+      controller.abort();
+      abortControllersRef.current.delete(tabId);
+    }
+    setTabState((prev) =>
+      updateSearchTab(prev, tabId, (tab) => ({ ...tab, status: "results" }))
+    );
     try {
       await fetch("/api/cancel", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "search" }),
+        body: JSON.stringify({ action: "search", searchId: tabId }),
       });
-    } catch (e) {
+    } catch {
       // ignore
     }
   };
@@ -163,15 +179,13 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
   // Magnet detection
   const isMagnet = useMemo(() => isMagnetInput(query), [query]);
 
-  // Cache check state (per-result)
-  const [cacheStatuses, setCacheStatuses] = useState<Map<string, CacheStatus>>(new Map());
-  const [cacheResults, setCacheResults] = useState<Map<string, CachedTorrentResult>>(new Map());
-
   // Account dialog state
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [pendingMagnet, setPendingMagnet] = useState<{
     hash: string;
     magnet: string;
+    name: string;
+    sizeBytes: number;
     cachedFiles: CachedFileInfo[];
   } | null>(null);
 
@@ -183,26 +197,20 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
     historyDropdown.record(searchQuery);
     historyDropdown.close();
 
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
+    const tabId = nextTabId();
+    const total = sourcesLoaded && enabledSources.length > 0 ? enabledSources.length : availableSources.length;
+    const newTab = createSearchTab({ id: tabId, query: searchQuery, totalSources: total });
 
-    setSearchStatus("searching");
-    setCacheStatuses(new Map());
-    setCacheResults(new Map());
-    setResults([]);
-    setSearchErrors([]);
-    setCompletedSources(0);
-    setTotalSources(sourcesLoaded && enabledSources.length > 0 ? enabledSources.length : availableSources.length);
+    const controller = new AbortController();
+    abortControllersRef.current.set(tabId, controller);
+    setTabState((prev) => addSearchTab(prev, newTab));
 
     try {
-      let url = `/api/search?q=${encodeURIComponent(searchQuery)}`;
+      let url = `/api/search?q=${encodeURIComponent(searchQuery)}&searchId=${encodeURIComponent(tabId)}`;
       if (sourcesLoaded) {
         url += `&sources=${enabledSources.join(",")}`;
       }
-      
+
       const res = await fetch(url, { signal: controller.signal });
       if (res.status === 401) { window.location.href = "/login"; return; }
       if (!res.ok) throw new Error("Search failed");
@@ -211,62 +219,49 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      const resultsMap = new Map<string, SearchResult>();
-      
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        
+
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n\n");
-        buffer = lines.pop() || ""; 
+        buffer = lines.pop() || "";
 
         for (const block of lines) {
           if (!block.trim()) continue;
-          
+
           const eventMatch = block.match(/event: (.*)\n/);
           const dataMatch = block.match(/data: (.*)/);
-          
+
           if (eventMatch && dataMatch) {
             const eventType = eventMatch[1].trim();
             const dataStr = dataMatch[1].trim();
             const data = JSON.parse(dataStr);
-            
+
             if (eventType === "source") {
-              if (data.error) {
-                setSearchErrors(prev => [...prev, { sourceId: data.sourceId, error: data.error }]);
-              } else if (data.results && Array.isArray(data.results)) {
-                let updated = false;
-                for (const item of data.results) {
-                  const existing = resultsMap.get(item.infoHash);
-                  if (!existing || item.seeders > existing.seeders) {
-                    resultsMap.set(item.infoHash, item);
-                    updated = true;
-                  }
-                }
-                if (updated) {
-                  const newResults = Array.from(resultsMap.values()).sort((a, b) => b.seeders - a.seeders);
-                  setResults(newResults);
-                }
-              }
-              setCompletedSources(prev => prev + 1);
-            } else if (eventType === "done") {
-               // Done
+              setTabState((prev) =>
+                updateSearchTab(prev, tabId, (tab) => applySourceEventToTab(tab, data))
+              );
             }
           }
         }
       }
-      
-      setSearchStatus("results");
+
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({ ...tab, status: "results" }))
+      );
     } catch (error: any) {
       if (error.name === "AbortError") {
         return;
       }
       toast.error(error instanceof Error ? error.message : "Search failed");
-      setSearchStatus("error");
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({ ...tab, status: "error" }))
+      );
     } finally {
-      if (abortControllerRef.current === controller) {
-         abortControllerRef.current = null;
+      if (abortControllersRef.current.get(tabId) === controller) {
+        abortControllersRef.current.delete(tabId);
       }
     }
   };
@@ -278,19 +273,26 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
     if (!parsed) { toast.error("Invalid magnet link or hash"); return; }
 
     const { infoHash, magnet } = parsed;
-    setCacheStatuses(new Map([[infoHash, "checking"]]));
-    setCacheResults(new Map());
-    setResults([{
-      infoHash,
-      name: parsed.name,
-      sizeBytes: 0,
-      seeders: 0,
-      leechers: 0,
-      source: "manual",
-      magnet,
-      reportsHealth: false,
-    }]);
-    setSearchStatus("results");
+    const tabId = nextTabId();
+    const newTab = createSearchTab({
+      id: tabId,
+      query: parsed.name || infoHash,
+      kind: "magnet",
+      totalSources: 0,
+      status: "results",
+      initialResults: [{
+        infoHash,
+        name: parsed.name,
+        sizeBytes: 0,
+        seeders: 0,
+        leechers: 0,
+        source: "manual",
+        magnet,
+        reportsHealth: false,
+      }],
+      initialCacheStatuses: { [infoHash]: "checking" },
+    });
+    setTabState((prev) => addSearchTab(prev, newTab));
 
     try {
       const params = new URLSearchParams({ hash: infoHash });
@@ -300,19 +302,32 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
       const data = await res.json();
       const cached = data.data?.[infoHash] || null;
 
-      setCacheStatuses(new Map([[infoHash, cached ? "cached" : "not-cached"]]));
-      if (cached) {
-        setCacheResults(new Map([[infoHash, cached]]));
-      }
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({
+          ...tab,
+          cacheStatuses: { ...tab.cacheStatuses, [infoHash]: cached ? "cached" : "not-cached" },
+          cacheResults: cached ? { ...tab.cacheResults, [infoHash]: cached } : tab.cacheResults,
+        }))
+      );
     } catch {
-      setCacheStatuses(new Map([[infoHash, "not-cached"]]));
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({
+          ...tab,
+          cacheStatuses: { ...tab.cacheStatuses, [infoHash]: "not-cached" },
+        }))
+      );
       toast.error("Failed to check cache");
     }
   };
 
-  const handleCheckCache = async (result: SearchResult) => {
+  const handleCheckCache = async (tabId: string, result: SearchResult) => {
     const hash = result.infoHash;
-    setCacheStatuses((prev) => new Map(prev).set(hash, "checking"));
+    setTabState((prev) =>
+      updateSearchTab(prev, tabId, (tab) => ({
+        ...tab,
+        cacheStatuses: { ...tab.cacheStatuses, [hash]: "checking" },
+      }))
+    );
 
     try {
       const params = new URLSearchParams({ hash });
@@ -322,22 +337,32 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
       const data = await res.json();
       const cached = data.data?.[hash] || null;
 
-      setCacheStatuses((prev) => new Map(prev).set(hash, cached ? "cached" : "not-cached"));
-      if (cached) {
-        setCacheResults((prev) => new Map(prev).set(hash, cached));
-      }
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({
+          ...tab,
+          cacheStatuses: { ...tab.cacheStatuses, [hash]: cached ? "cached" : "not-cached" },
+          cacheResults: cached ? { ...tab.cacheResults, [hash]: cached } : tab.cacheResults,
+        }))
+      );
     } catch {
-      setCacheStatuses((prev) => new Map(prev).set(hash, "not-cached"));
+      setTabState((prev) =>
+        updateSearchTab(prev, tabId, (tab) => ({
+          ...tab,
+          cacheStatuses: { ...tab.cacheStatuses, [hash]: "not-cached" },
+        }))
+      );
     }
   };
 
-  const handleAddClick = (result: SearchResult) => {
-    const cached = cacheResults.get(result.infoHash);
+  const handleAddClick = (tab: SearchTab, result: SearchResult) => {
+    const cached = tab.cacheResults[result.infoHash];
     if (!cached) return;
 
     setPendingMagnet({
       hash: result.infoHash,
       magnet: result.magnet,
+      name: result.name,
+      sizeBytes: result.sizeBytes,
       cachedFiles: cached.files,
     });
     setAccountDialogOpen(true);
@@ -346,8 +371,7 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
   const handleAccountConfirm = async (selectedAccountIds: number[]) => {
     if (!pendingMagnet || selectedAccountIds.length === 0) return;
 
-    const result = results.find((r) => r.infoHash === pendingMagnet.hash);
-    const torrentName = result?.name || pendingMagnet.hash;
+    const torrentName = pendingMagnet.name || pendingMagnet.hash;
 
     // Build account email map for display in the queue hub
     const accountEmails: Record<number, string> = {};
@@ -359,7 +383,7 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
     const enqueued = useAddQueueStore.getState().enqueue({
       torrentName,
       torrentHash: pendingMagnet.hash,
-      sizeBytes: result?.sizeBytes || 0,
+      sizeBytes: pendingMagnet.sizeBytes,
       magnet: pendingMagnet.magnet,
       cachedFiles: pendingMagnet.cachedFiles,
       accountIds: selectedAccountIds,
@@ -373,6 +397,129 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
 
     setAccountDialogOpen(false);
     setPendingMagnet(null);
+  };
+
+  const renderResultRow = (tab: SearchTab, result: SearchResult) => {
+    const status = tab.cacheStatuses[result.infoHash] ?? "idle";
+
+    return (
+      <div
+        key={result.infoHash}
+        className="flex items-center gap-4 p-4 border-b border-border/30"
+      >
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold whitespace-normal break-words leading-snug">
+            {result.name}
+          </p>
+          <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mt-2 text-xs text-muted-foreground">
+            <span>{result.source}</span>
+            {result.sizeBytes > 0 && (
+              <span>{formatBytes(result.sizeBytes)}</span>
+            )}
+          </div>
+        </div>
+        <div className="shrink-0">
+          {status === "idle" && (
+            <Button variant="outline" size="sm" onClick={() => handleCheckCache(tab.id, result)}>
+              Check Cache
+            </Button>
+          )}
+          {status === "checking" && (
+            <Loader2 size={16} className="animate-spin text-muted-foreground" />
+          )}
+          {status === "not-cached" && (
+            <span className="flex items-center gap-1 text-xs text-red-400">
+              <XCircle size={14} /> Not cached
+            </span>
+          )}
+          {status === "cached" && (() => {
+            const hashStatus = getHashStatus(result.infoHash);
+            if (hashStatus === "queued") {
+              return (
+                <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
+                  <ListOrdered size={13} /> Queued
+                </span>
+              );
+            }
+            if (hashStatus === "in-progress") {
+              return (
+                <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
+                  <Loader2 size={13} className="animate-spin" /> Adding...
+                </span>
+              );
+            }
+            if (hashStatus === "action-needed") {
+              return (
+                <div className="flex items-center gap-1.5">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
+                    <AlertTriangle size={13} /> Action Needed
+                  </span>
+                </div>
+              );
+            }
+            if (hashStatus === "completed") {
+              return (
+                <div className="flex items-center gap-1.5">
+                  <span className="flex items-center gap-1 text-xs font-medium text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+                    <CheckCircle2 size={13} /> Added
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleAddClick(tab, result)}
+                    className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
+                    title="Add to another account"
+                  >
+                    <Plus size={12} /> Add
+                  </Button>
+                </div>
+              );
+            }
+            if (hashStatus === "partial") {
+              return (
+                <div className="flex items-center gap-1.5">
+                  <span className="flex items-center gap-1 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
+                    <AlertTriangle size={13} /> Partial
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleAddClick(tab, result)}
+                    className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
+                    title="Add to another account"
+                  >
+                    <Plus size={12} /> Add
+                  </Button>
+                </div>
+              );
+            }
+            if (hashStatus === "failed") {
+              return (
+                <div className="flex items-center gap-1.5">
+                  <span className="flex items-center gap-1 text-xs font-medium text-red-400 bg-red-500/10 px-2 py-0.5 rounded-full border border-red-500/20">
+                    <XCircle size={13} /> Failed
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleAddClick(tab, result)}
+                    className="h-7 px-2.5 text-xs gap-1 border-red-500/30 text-red-400 hover:bg-red-500/10"
+                    title="Retry or add to another account"
+                  >
+                    <RotateCcw size={12} /> Retry / Add
+                  </Button>
+                </div>
+              );
+            }
+            return (
+              <Button size="sm" onClick={() => handleAddClick(tab, result)} className="gap-1">
+                <Plus size={13} /> Add
+              </Button>
+            );
+          })()}
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -410,13 +557,11 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
             />
             <Button
               onClick={isMagnet ? handleCheckMagnet : () => handleSearch()}
-              disabled={!query.trim() || searchStatus === "searching"}
+              disabled={!query.trim()}
               className="absolute right-2 top-1/2 -translate-y-1/2 gap-1.5"
               size="sm"
             >
-              {searchStatus === "searching" ? (
-                <Loader2 size={16} className="animate-spin" />
-              ) : isMagnet ? (
+              {isMagnet ? (
                 <><HardDrive size={16} /> Check Cache</>
               ) : (
                 <><Search size={16} /> Search</>
@@ -471,22 +616,102 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
             </DropdownMenu>
           )}
         </div>
+
+        {/* Parallel search tabs */}
+        {tabState.tabs.length > 0 && (
+          <div className="max-w-2xl mx-auto mt-3">
+            <div
+              ref={tablistRef}
+              role="tablist"
+              aria-label="Search tabs"
+              className="flex items-center gap-1.5 overflow-x-auto pb-1"
+            >
+              {tabState.tabs.map((tab) => {
+                const isActive = tab.id === activeTab?.id;
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    tabIndex={0}
+                    aria-selected={isActive}
+                    title={tab.query}
+                    onClick={() => selectTab(tab.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectTab(tab.id);
+                      }
+                    }}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        closeTab(tab.id);
+                      }
+                    }}
+                    className={cn(
+                      "group flex items-center gap-1.5 h-8 min-w-[96px] max-w-[190px] shrink-0 rounded-lg border px-2.5 text-xs font-medium transition-colors select-none cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                      isActive
+                        ? "bg-muted/80 border-primary/40 text-foreground"
+                        : "bg-muted/25 border-border/40 text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                    )}
+                  >
+                    {tab.status === "searching" && (
+                      <Loader2 size={12} className="animate-spin text-primary shrink-0" />
+                    )}
+                    {tab.status === "error" && (
+                      <XCircle size={12} className="text-red-400 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap [mask-image:linear-gradient(to_right,black_calc(100%-16px),transparent)]">
+                      {tab.query}
+                    </span>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label={`Close ${tab.query} tab`}
+                      title="Close tab"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onAuxClick={(e) => {
+                        if (e.button === 1) {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          closeTab(tab.id);
+                        }
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }}
+                      className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-background/70 hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Partial source failure warnings */}
-      {searchErrors.length > 0 && searchStatus === "results" && (
+      {activeTab && activeTab.errors.length > 0 && activeTab.status === "results" && (
         <div className="px-6 pb-2">
           <div className="max-w-2xl mx-auto">
             <p className="text-xs text-amber-500/80">
-              {searchErrors.length} source{searchErrors.length > 1 ? "s" : ""} failed:{" "}
-              {searchErrors.map((e) => e.sourceId).join(", ")}
+              {activeTab.errors.length} source{activeTab.errors.length > 1 ? "s" : ""} failed:{" "}
+              {activeTab.errors.map((e) => e.sourceId).join(", ")}
             </p>
           </div>
         </div>
       )}
 
       {/* Idle state */}
-      {searchStatus === "idle" && (
+      {!activeTab && (
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center text-muted-foreground">
             <Search size={48} className="mx-auto mb-4 opacity-20" />
@@ -497,318 +722,74 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
       )}
 
       {/* Loading & Streaming state */}
-      {searchStatus === "searching" && (
+      {activeTab && activeTab.status === "searching" && (
         <div className="flex-1 overflow-y-auto px-6 py-4 flex flex-col">
-          <div className="flex items-center justify-between bg-muted/30 border border-border/50 rounded-2xl p-4 mb-4">
-            <div className="flex items-center gap-3">
-              <Loader2 size={20} className="animate-spin text-primary" />
-              <div>
-                <p className="text-sm font-medium">Searching Sources...</p>
+          <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-3 bg-muted/30 border border-border/50 rounded-2xl p-4 mb-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <Loader2 size={20} className="animate-spin text-primary shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium truncate">
+                  Searching sources for &ldquo;{activeTab.query}&rdquo;...
+                </p>
                 <p className="text-xs text-muted-foreground">
-                  {completedSources} / {totalSources} completed
+                  {activeTab.completedSources} / {activeTab.totalSources} completed
                 </p>
               </div>
             </div>
-            <Button variant="outline" size="sm" onClick={handleCancelSearch} className="gap-1.5 border-red-500/20 text-red-500 hover:bg-red-500/10">
+            <Button variant="outline" size="sm" onClick={() => handleCancelSearch(activeTab.id)} className="shrink-0 gap-1.5 border-red-500/20 text-red-500 hover:bg-red-500/10">
               <XCircle size={14} /> Cancel
             </Button>
           </div>
-          
+
           {/* Show partial results while searching */}
-          {results.length > 0 && (
+          {activeTab.results.length > 0 && (
             <div className="max-w-3xl mx-auto space-y-4 w-full">
               <div className="text-sm font-medium text-muted-foreground mb-4">
-                Found {results.length} result{results.length !== 1 ? "s" : ""} so far...
+                Found {activeTab.results.length} result{activeTab.results.length !== 1 ? "s" : ""} so far...
               </div>
-              {results.map((result) => {
-                const status = cacheStatuses.get(result.infoHash) ?? "idle";
-                return (
-                  <div
-                    key={result.infoHash}
-                    className="flex items-center gap-4 p-4 border-b border-border/30"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold whitespace-normal break-words leading-snug">
-                        {result.name}
-                      </p>
-                      <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mt-2 text-xs text-muted-foreground">
-                        <span>{result.source}</span>
-                        {result.sizeBytes > 0 && (
-                          <span>{formatBytes(result.sizeBytes)}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="shrink-0">
-                      {status === "idle" && (
-                        <Button variant="outline" size="sm" onClick={() => handleCheckCache(result)}>
-                          Check Cache
-                        </Button>
-                      )}
-                      {status === "checking" && (
-                        <Loader2 size={16} className="animate-spin text-muted-foreground" />
-                      )}
-                      {status === "not-cached" && (
-                        <span className="flex items-center gap-1 text-xs text-red-400">
-                          <XCircle size={14} /> Not cached
-                        </span>
-                      )}
-                      {status === "cached" && (() => {
-                        const hashStatus = getHashStatus(result.infoHash);
-                        if (hashStatus === "queued") {
-                          return (
-                            <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-                              <ListOrdered size={13} /> Queued
-                            </span>
-                          );
-                        }
-                        if (hashStatus === "in-progress") {
-                          return (
-                            <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-                              <Loader2 size={13} className="animate-spin" /> Adding...
-                            </span>
-                          );
-                        }
-                        if (hashStatus === "action-needed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1.5 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
-                                <AlertTriangle size={13} /> Action Needed
-                              </span>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "completed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                                <CheckCircle2 size={13} /> Added
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
-                                title="Add to another account"
-                              >
-                                <Plus size={12} /> Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "partial") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
-                                <AlertTriangle size={13} /> Partial
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
-                                title="Add to another account"
-                              >
-                                <Plus size={12} /> Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "failed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-red-400 bg-red-500/10 px-2 py-0.5 rounded-full border border-red-500/20">
-                                <XCircle size={13} /> Failed
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 border-red-500/30 text-red-400 hover:bg-red-500/10"
-                                title="Retry or add to another account"
-                              >
-                                <RotateCcw size={12} /> Retry / Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        return (
-                          <Button size="sm" onClick={() => handleAddClick(result)} className="gap-1">
-                            <Plus size={13} /> Add
-                          </Button>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                );
-              })}
+              {activeTab.results.map((result) => renderResultRow(activeTab, result))}
             </div>
           )}
         </div>
       )}
 
       {/* Results list */}
-      {searchStatus === "results" && (
+      {activeTab && activeTab.status === "results" && (
         <div className="flex-1 overflow-y-auto px-6 py-4">
-          {results.length === 0 ? (
+          {activeTab.results.length === 0 ? (
             <div className="flex items-center justify-center h-full">
               <div className="text-center text-muted-foreground">
                 <XCircle size={48} className="mx-auto mb-4 opacity-20" />
-                <p className="text-sm">No results found</p>
+                <p className="text-sm">
+                  No results found for &ldquo;{activeTab.query}&rdquo;
+                </p>
                 <p className="text-xs mt-1">Try different search terms</p>
               </div>
             </div>
           ) : (
             <div className="max-w-3xl mx-auto">
-              <div className="text-sm font-medium text-muted-foreground mb-4">
-                Found {results.length} result{results.length !== 1 ? "s" : ""}
+              <div className="flex items-center justify-between gap-3 mb-4 pb-2 border-b border-border/30">
+                <p className="text-sm font-medium text-foreground truncate">
+                  Results for <span className="text-primary">&ldquo;{activeTab.query}&rdquo;</span>
+                </p>
+                <span className="text-xs text-muted-foreground shrink-0">
+                  Found {activeTab.results.length} result{activeTab.results.length !== 1 ? "s" : ""}
+                </span>
               </div>
-              {results.map((result) => {
-                const status = cacheStatuses.get(result.infoHash) ?? "idle";
-
-                return (
-                  <div
-                    key={result.infoHash}
-                    className="flex items-center gap-4 p-4 border-b border-border/30"
-                  >
-                    {/* Info */}
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold whitespace-normal break-words leading-snug">
-                        {result.name}
-                      </p>
-                      <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mt-2 text-xs text-muted-foreground">
-                        <span>{result.source}</span>
-                        {result.sizeBytes > 0 && (
-                          <span>{formatBytes(result.sizeBytes)}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Action */}
-                    <div className="shrink-0">
-                      {status === "idle" && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleCheckCache(result)}
-                        >
-                          Check Cache
-                        </Button>
-                      )}
-                      {status === "checking" && (
-                        <Loader2
-                          size={16}
-                          className="animate-spin text-muted-foreground"
-                        />
-                      )}
-                      {status === "not-cached" && (
-                        <span className="flex items-center gap-1 text-xs text-red-400">
-                          <XCircle size={14} /> Not cached
-                        </span>
-                      )}
-                      {status === "cached" && (() => {
-                        const hashStatus = getHashStatus(result.infoHash);
-                        if (hashStatus === "queued") {
-                          return (
-                            <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-                              <ListOrdered size={13} /> Queued
-                            </span>
-                          );
-                        }
-                        if (hashStatus === "in-progress") {
-                          return (
-                            <span className="flex items-center gap-1.5 text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-                              <Loader2 size={13} className="animate-spin" /> Adding...
-                            </span>
-                          );
-                        }
-                        if (hashStatus === "action-needed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1.5 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
-                                <AlertTriangle size={13} /> Action Needed
-                              </span>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "completed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                                <CheckCircle2 size={13} /> Added
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
-                                title="Add to another account"
-                              >
-                                <Plus size={12} /> Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "partial") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20">
-                                <AlertTriangle size={13} /> Partial
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 hover:bg-muted/40"
-                                title="Add to another account"
-                              >
-                                <Plus size={12} /> Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        if (hashStatus === "failed") {
-                          return (
-                            <div className="flex items-center gap-1.5">
-                              <span className="flex items-center gap-1 text-xs font-medium text-red-400 bg-red-500/10 px-2 py-0.5 rounded-full border border-red-500/20">
-                                <XCircle size={13} /> Failed
-                              </span>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleAddClick(result)}
-                                className="h-7 px-2.5 text-xs gap-1 border-red-500/30 text-red-400 hover:bg-red-500/10"
-                                title="Retry or add to another account"
-                              >
-                                <RotateCcw size={12} /> Retry / Add
-                              </Button>
-                            </div>
-                          );
-                        }
-                        return (
-                          <Button
-                            size="sm"
-                            onClick={() => handleAddClick(result)}
-                            className="gap-1"
-                          >
-                            <Plus size={13} /> Add
-                          </Button>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                );
-              })}
+              {activeTab.results.map((result) => renderResultRow(activeTab, result))}
             </div>
           )}
         </div>
       )}
 
       {/* Error state */}
-      {searchStatus === "error" && (
+      {activeTab && activeTab.status === "error" && (
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center text-muted-foreground">
             <XCircle size={48} className="mx-auto mb-4 opacity-20 text-red-400" />
-            <p className="text-sm">Search failed</p>
+            <p className="text-sm">
+              Search failed for &ldquo;{activeTab.query}&rdquo;
+            </p>
             <p className="text-xs mt-1">Please try again</p>
           </div>
         </div>
@@ -821,12 +802,7 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
           onOpenChange={setAccountDialogOpen}
           accounts={accounts}
           activeAccountId={activeAccountId}
-          torrentName={
-            pendingMagnet
-              ? results.find((r) => r.infoHash === pendingMagnet.hash)?.name ||
-                pendingMagnet.hash
-              : ""
-          }
+          torrentName={pendingMagnet ? pendingMagnet.name || pendingMagnet.hash : ""}
           accountStatuses={pendingMagnet ? getAccountStatuses(pendingMagnet.hash) : {}}
           onConfirm={handleAccountConfirm}
         />
