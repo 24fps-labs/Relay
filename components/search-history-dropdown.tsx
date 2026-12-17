@@ -8,8 +8,10 @@ import {
   INITIAL_SEARCH_HISTORY_NAVIGATION,
   type SearchHistoryNavigation,
   addSearchHistoryEntry,
+  cancelSearchHistoryPreview,
   filterSearchHistory,
   readSearchHistory,
+  reconcileSearchHistoryRemoval,
   removeSearchHistoryEntry,
   resolveSearchHistoryNavigation,
   stepSearchHistoryNavigation,
@@ -60,14 +62,6 @@ export function useSearchHistoryDropdown({
       ? resolved.highlightedIndex
       : -1;
 
-  const setHighlightedIndex = (index: number) => {
-    setHighlight((prev) => {
-      const active = resolveSearchHistoryNavigation(prev, query);
-      return active.isActive
-        ? { ...prev, index }
-        : { filterQuery: query, previewQuery: null, index };
-    });
-  };
   const getOptionId = (index: number) => `${listboxId}-option-${index}`;
 
   const open = () => {
@@ -79,6 +73,15 @@ export function useSearchHistoryDropdown({
   const close = () => {
     setIsOpen(false);
     setHighlight(INITIAL_SEARCH_HISTORY_NAVIGATION);
+  };
+
+  const cancelPreview = (): string => {
+    const { navigation, nextQuery, wasPreview } = cancelSearchHistoryPreview(highlight, query);
+    if (wasPreview) {
+      if (nextQuery !== query) onQueryChange(nextQuery);
+      setHighlight(navigation);
+    }
+    return nextQuery;
   };
 
   const handleChange = (nextQuery: string) => {
@@ -102,7 +105,9 @@ export function useSearchHistoryDropdown({
     const next = removeSearchHistoryEntry(readSearchHistory(storageKey), q);
     writeSearchHistory(next, storageKey);
     setHistory(next);
-    setHighlight((prev) => ({ ...prev, index: -1 }));
+    const { navigation, nextQuery } = reconcileSearchHistoryRemoval(highlight, query, next, q);
+    setHighlight(navigation);
+    if (nextQuery !== query) onQueryChange(nextQuery);
   };
 
   const select = (q: string) => {
@@ -147,6 +152,7 @@ export function useSearchHistoryDropdown({
       case "Escape":
         if (!isVisible) return false;
         e.preventDefault();
+        cancelPreview();
         close();
         return true;
       default:
@@ -172,11 +178,11 @@ export function useSearchHistoryDropdown({
     inputProps,
     open,
     close,
+    cancelPreview,
     handleChange,
     record,
     remove,
     select,
-    setHighlightedIndex,
     getOptionId,
     handleKeyDown,
   };
@@ -206,7 +212,6 @@ export function SearchHistoryDropdown({ dropdown, className }: SearchHistoryDrop
       // Keep focus in the input while interacting with the dropdown, so the
       // input's blur only fires for clicks outside the search bar.
       onMouseDown={(e) => e.preventDefault()}
-      onMouseLeave={() => dropdown.setHighlightedIndex(-1)}
       className={cn(
         "absolute left-0 right-0 top-full z-50 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-border/50 bg-popover p-1 text-sm text-popover-foreground shadow-lg",
         className
@@ -220,13 +225,10 @@ export function SearchHistoryDropdown({ dropdown, className }: SearchHistoryDrop
             id={getOptionId(index)}
             role="option"
             aria-selected={isHighlighted}
-            onMouseMove={() => {
-              if (!isHighlighted) dropdown.setHighlightedIndex(index);
-            }}
             onClick={() => dropdown.select(entry)}
             className={cn(
               "flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors",
-              isHighlighted && "bg-accent text-accent-foreground"
+              isHighlighted ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
             )}
           >
             <History size={14} className="shrink-0 text-muted-foreground" />

@@ -130,3 +130,58 @@ export function stepSearchHistoryNavigation(
     nextQuery: filterQuery,
   };
 }
+
+/** Restore the original typed query when cancelling an active preview. */
+export function cancelSearchHistoryPreview(
+  navigation: SearchHistoryNavigation,
+  query: string,
+): { navigation: SearchHistoryNavigation; nextQuery: string; wasPreview: boolean } {
+  const { isActive, filterQuery } = resolveSearchHistoryNavigation(navigation, query);
+  if (isActive && navigation.previewQuery !== null) {
+    return {
+      navigation: { filterQuery, previewQuery: null, index: -1 },
+      nextQuery: filterQuery,
+      wasPreview: true,
+    };
+  }
+  return {
+    navigation,
+    nextQuery: query,
+    wasPreview: false,
+  };
+}
+
+/** Update navigation state after removing an entry, restoring typed text if it was previewed. */
+export function reconcileSearchHistoryRemoval(
+  navigation: SearchHistoryNavigation,
+  query: string,
+  nextHistory: string[],
+  removedQuery: string,
+): { navigation: SearchHistoryNavigation; nextQuery: string } {
+  const { isActive, filterQuery } = resolveSearchHistoryNavigation(navigation, query);
+  if (!isActive || navigation.previewQuery === null) {
+    return {
+      navigation: { filterQuery: query, previewQuery: null, index: -1 },
+      nextQuery: query,
+    };
+  }
+  const removedKey = removedQuery.trim().toLowerCase();
+  if (navigation.previewQuery.trim().toLowerCase() === removedKey) {
+    return {
+      navigation: { filterQuery, previewQuery: null, index: -1 },
+      nextQuery: filterQuery,
+    };
+  }
+  const nextSuggestions = filterSearchHistory(nextHistory, filterQuery);
+  const nextIndex = nextSuggestions.indexOf(navigation.previewQuery);
+  if (nextIndex >= 0) {
+    return {
+      navigation: { filterQuery, previewQuery: navigation.previewQuery, index: nextIndex },
+      nextQuery: query,
+    };
+  }
+  return {
+    navigation: { filterQuery, previewQuery: null, index: -1 },
+    nextQuery: filterQuery,
+  };
+}

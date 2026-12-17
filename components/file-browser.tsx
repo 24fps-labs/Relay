@@ -501,8 +501,9 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
                     if (!historyDropdown.isOpen) historyDropdown.open();
                   }}
                   onBlur={() => {
+                    const committedQuery = historyDropdown.cancelPreview();
                     historyDropdown.close();
-                    historyDropdown.record(searchQuery);
+                    historyDropdown.record(committedQuery);
                   }}
                   onKeyDown={(e) => {
                     if (historyDropdown.handleKeyDown(e)) return;

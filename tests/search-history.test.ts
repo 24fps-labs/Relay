@@ -4,9 +4,11 @@ import {
   LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
   SEARCH_HISTORY_STORAGE_KEY,
   addSearchHistoryEntry,
+  cancelSearchHistoryPreview,
   filterSearchHistory,
   moveSearchHistoryHighlight,
   readSearchHistory,
+  reconcileSearchHistoryRemoval,
   removeSearchHistoryEntry,
   resolveSearchHistoryNavigation,
   sanitizeSearchHistory,
@@ -184,6 +186,60 @@ describe("stepSearchHistoryNavigation", () => {
       isActive: false,
       filterQuery: "abcd 12",
       highlightedIndex: -1,
+    });
+  });
+
+  test("restores typed text when cancelling an active preview", () => {
+    const stepped = stepSearchHistoryNavigation(
+      { filterQuery: "ab", previewQuery: null, index: -1 },
+      "ab",
+      ["abc", "abcd 99"],
+      1,
+    );
+    const second = stepSearchHistoryNavigation(stepped.navigation, stepped.nextQuery, ["abc", "abcd 99"], 1);
+    expect(second.nextQuery).toBe("abcd 99");
+
+    const cancelled = cancelSearchHistoryPreview(second.navigation, second.nextQuery);
+    expect(cancelled).toEqual({
+      navigation: { filterQuery: "ab", previewQuery: null, index: -1 },
+      nextQuery: "ab",
+      wasPreview: true,
+    });
+
+    const edited = cancelSearchHistoryPreview(second.navigation, "abcd 12");
+    expect(edited).toEqual({
+      navigation: second.navigation,
+      nextQuery: "abcd 12",
+      wasPreview: false,
+    });
+  });
+
+  test("restores typed text when removing the previewed entry and shifts index for others", () => {
+    const list = ["abcd 99", "abc"];
+    const first = stepSearchHistoryNavigation(
+      { filterQuery: "ab", previewQuery: null, index: -1 },
+      "ab",
+      list,
+      1,
+    );
+    const second = stepSearchHistoryNavigation(first.navigation, first.nextQuery, list, 1);
+    expect(second.nextQuery).toBe("abc");
+
+    const removedOther = reconcileSearchHistoryRemoval(second.navigation, second.nextQuery, ["abc"], "abcd 99");
+    expect(removedOther).toEqual({
+      navigation: { filterQuery: "ab", previewQuery: "abc", index: 0 },
+      nextQuery: "abc",
+    });
+
+    const removedCurrent = reconcileSearchHistoryRemoval(
+      removedOther.navigation,
+      removedOther.nextQuery,
+      [],
+      "abc",
+    );
+    expect(removedCurrent).toEqual({
+      navigation: { filterQuery: "ab", previewQuery: null, index: -1 },
+      nextQuery: "ab",
     });
   });
 });
