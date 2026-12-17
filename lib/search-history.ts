@@ -80,3 +80,53 @@ export function moveSearchHistoryHighlight(current: number, count: number, direc
   if (direction === 1) return from >= count - 1 ? -1 : from + 1;
   return from === -1 ? count - 1 : from - 1;
 }
+
+export interface SearchHistoryNavigation {
+  filterQuery: string;
+  previewQuery: string | null;
+  index: number;
+}
+
+export const INITIAL_SEARCH_HISTORY_NAVIGATION: SearchHistoryNavigation = {
+  filterQuery: "",
+  previewQuery: null,
+  index: -1,
+};
+
+/** Resolve active filter query and highlight index for the current input value. */
+export function resolveSearchHistoryNavigation(
+  navigation: SearchHistoryNavigation,
+  query: string,
+): { isActive: boolean; filterQuery: string; highlightedIndex: number } {
+  const isActive =
+    navigation.previewQuery !== null
+      ? navigation.previewQuery === query
+      : navigation.filterQuery === query;
+  return {
+    isActive,
+    filterQuery: isActive ? navigation.filterQuery : query,
+    highlightedIndex: isActive ? navigation.index : -1,
+  };
+}
+
+/** Advance arrow-key navigation and return the next navigation state and input text. */
+export function stepSearchHistoryNavigation(
+  navigation: SearchHistoryNavigation,
+  query: string,
+  suggestions: string[],
+  direction: 1 | -1,
+): { navigation: SearchHistoryNavigation; nextQuery: string } {
+  const { filterQuery, highlightedIndex } = resolveSearchHistoryNavigation(navigation, query);
+  const nextIndex = moveSearchHistoryHighlight(highlightedIndex, suggestions.length, direction);
+  if (nextIndex >= 0) {
+    const nextQuery = suggestions[nextIndex];
+    return {
+      navigation: { filterQuery, previewQuery: nextQuery, index: nextIndex },
+      nextQuery,
+    };
+  }
+  return {
+    navigation: { filterQuery, previewQuery: null, index: -1 },
+    nextQuery: filterQuery,
+  };
+}
