@@ -88,6 +88,7 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
   const historyDropdown = useSearchHistoryDropdown({
     storageKey: LIBRARY_SEARCH_HISTORY_STORAGE_KEY,
     query: searchQuery,
+    onQueryChange: setSearchQuery,
     onSelect: (q) => {
       setSearchQuery(q);
       commitSearch(q);
@@ -494,17 +495,15 @@ export function FileBrowser({ userId, playerProtocol, customTemplate = "", hasAc
                   placeholder={`Search ${activeTab === "movies" ? "movies" : activeTab === "tv" ? "TV shows" : "files"}...`}
                   {...historyDropdown.inputProps}
                   value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    if (!historyDropdown.isOpen) historyDropdown.open();
-                  }}
+                  onChange={(e) => historyDropdown.handleChange(e.target.value)}
                   onFocus={historyDropdown.open}
                   onClick={() => {
                     if (!historyDropdown.isOpen) historyDropdown.open();
                   }}
                   onBlur={() => {
+                    const committedQuery = historyDropdown.cancelPreview();
                     historyDropdown.close();
-                    historyDropdown.record(searchQuery);
+                    historyDropdown.record(committedQuery);
                   }}
                   onKeyDown={(e) => {
                     if (historyDropdown.handleKeyDown(e)) return;

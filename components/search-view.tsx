@@ -98,6 +98,7 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
   const historyDropdown = useSearchHistoryDropdown({
     storageKey: SEARCH_HISTORY_STORAGE_KEY,
     query,
+    onQueryChange: setQuery,
     onSelect: (q) => {
       setQuery(q);
       handleSearch(q);
@@ -536,10 +537,7 @@ export function SearchView({ accounts, hasAccounts, availableSources = [] }: Sea
             <input
               {...historyDropdown.inputProps}
               value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                if (!historyDropdown.isOpen) historyDropdown.open();
-              }}
+              onChange={(e) => historyDropdown.handleChange(e.target.value)}
               onFocus={historyDropdown.open}
               onClick={() => {
                 if (!historyDropdown.isOpen) historyDropdown.open();

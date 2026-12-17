@@ -5,11 +5,16 @@ import type { KeyboardEvent } from "react";
 import { History, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  INITIAL_SEARCH_HISTORY_NAVIGATION,
+  type SearchHistoryNavigation,
   addSearchHistoryEntry,
+  cancelSearchHistoryPreview,
   filterSearchHistory,
-  moveSearchHistoryHighlight,
   readSearchHistory,
+  reconcileSearchHistoryRemoval,
   removeSearchHistoryEntry,
+  resolveSearchHistoryNavigation,
+  stepSearchHistoryNavigation,
   writeSearchHistory,
 } from "@/lib/search-history";
 
@@ -18,6 +23,8 @@ interface UseSearchHistoryDropdownOptions {
   storageKey: string;
   /** Current value of the search input; suggestions are filtered by it. */
   query: string;
+  /** Called when moving through history updates the input value. */
+  onQueryChange: (query: string) => void;
   /** Called when a suggestion is picked (click or Enter on a highlighted row). */
   onSelect: (query: string) => void;
 }
@@ -28,35 +35,62 @@ interface UseSearchHistoryDropdownOptions {
  * lib/search-history.ts) and is only read on the client, when the dropdown
  * opens, so server-rendered markup never depends on it.
  *
- * The input should spread `inputProps`, call `open()` on focus, click and
- * change, `close()` on blur and after submitting, and pass key presses through
- * `handleKeyDown` first (it returns true when it consumed the key).
+ * The input should spread `inputProps`, pass `onChange` through
+ * `handleChange`, call `open()` on focus and click, `close()` on blur and
+ * after submitting, and pass key presses through `handleKeyDown` first (it
+ * returns true when it consumed the key).
  */
-export function useSearchHistoryDropdown({ storageKey, query, onSelect }: UseSearchHistoryDropdownOptions) {
+export function useSearchHistoryDropdown({
+  storageKey,
+  query,
+  onQueryChange,
+  onSelect,
+}: UseSearchHistoryDropdownOptions) {
   const listboxId = useId();
   const [history, setHistory] = useState<string[]>([]);
   const [isOpen, setIsOpen] = useState(false);
-  // The highlight belongs to the query it was made for, so typing resets it
-  // without needing an effect.
-  const [highlight, setHighlight] = useState({ query: "", index: -1 });
+  const [highlight, setHighlight] = useState<SearchHistoryNavigation>(INITIAL_SEARCH_HISTORY_NAVIGATION);
 
-  const suggestions = useMemo(() => filterSearchHistory(history, query), [history, query]);
+  const resolved = resolveSearchHistoryNavigation(highlight, query);
+  const suggestions = useMemo(() => {
+    const activeFilter = isOpen ? resolveSearchHistoryNavigation(highlight, query).filterQuery : query;
+    return filterSearchHistory(history, activeFilter);
+  }, [history, isOpen, highlight, query]);
   const isVisible = isOpen && suggestions.length > 0;
   const highlightedIndex =
-    isVisible && highlight.query === query && highlight.index < suggestions.length ? highlight.index : -1;
+    isVisible && resolved.highlightedIndex >= 0 && resolved.highlightedIndex < suggestions.length
+      ? resolved.highlightedIndex
+      : -1;
 
-  const setHighlightedIndex = (index: number) => setHighlight({ query, index });
   const getOptionId = (index: number) => `${listboxId}-option-${index}`;
 
   const open = () => {
     setHistory(readSearchHistory(storageKey));
     setIsOpen(true);
-    setHighlightedIndex(-1);
+    setHighlight({ filterQuery: query, previewQuery: null, index: -1 });
   };
 
   const close = () => {
     setIsOpen(false);
-    setHighlightedIndex(-1);
+    setHighlight(INITIAL_SEARCH_HISTORY_NAVIGATION);
+  };
+
+  const cancelPreview = (): string => {
+    const { navigation, nextQuery, wasPreview } = cancelSearchHistoryPreview(highlight, query);
+    if (wasPreview) {
+      if (nextQuery !== query) onQueryChange(nextQuery);
+      setHighlight(navigation);
+    }
+    return nextQuery;
+  };
+
+  const handleChange = (nextQuery: string) => {
+    onQueryChange(nextQuery);
+    if (!isOpen) {
+      setHistory(readSearchHistory(storageKey));
+      setIsOpen(true);
+    }
+    setHighlight({ filterQuery: nextQuery, previewQuery: null, index: -1 });
   };
 
   const record = (q: string) => {
@@ -71,6 +105,9 @@ export function useSearchHistoryDropdown({ storageKey, query, onSelect }: UseSea
     const next = removeSearchHistoryEntry(readSearchHistory(storageKey), q);
     writeSearchHistory(next, storageKey);
     setHistory(next);
+    const { navigation, nextQuery } = reconcileSearchHistoryRemoval(highlight, query, next, q);
+    setHighlight(navigation);
+    if (nextQuery !== query) onQueryChange(nextQuery);
   };
 
   const select = (q: string) => {
@@ -79,10 +116,13 @@ export function useSearchHistoryDropdown({ storageKey, query, onSelect }: UseSea
   };
 
   const moveHighlight = (direction: 1 | -1) => {
-    const next = moveSearchHistoryHighlight(highlightedIndex, suggestions.length, direction);
-    setHighlightedIndex(next);
+    const { navigation, nextQuery } = stepSearchHistoryNavigation(highlight, query, suggestions, direction);
+    setHighlight(navigation);
+    if (nextQuery !== query) onQueryChange(nextQuery);
     // Keep the highlighted row in view when the list scrolls.
-    if (next >= 0) document.getElementById(getOptionId(next))?.scrollIntoView({ block: "nearest" });
+    if (navigation.index >= 0) {
+      document.getElementById(getOptionId(navigation.index))?.scrollIntoView({ block: "nearest" });
+    }
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): boolean => {
@@ -112,6 +152,7 @@ export function useSearchHistoryDropdown({ storageKey, query, onSelect }: UseSea
       case "Escape":
         if (!isVisible) return false;
         e.preventDefault();
+        cancelPreview();
         close();
         return true;
       default:
@@ -137,10 +178,11 @@ export function useSearchHistoryDropdown({ storageKey, query, onSelect }: UseSea
     inputProps,
     open,
     close,
+    cancelPreview,
+    handleChange,
     record,
     remove,
     select,
-    setHighlightedIndex,
     getOptionId,
     handleKeyDown,
   };
@@ -170,7 +212,6 @@ export function SearchHistoryDropdown({ dropdown, className }: SearchHistoryDrop
       // Keep focus in the input while interacting with the dropdown, so the
       // input's blur only fires for clicks outside the search bar.
       onMouseDown={(e) => e.preventDefault()}
-      onMouseLeave={() => dropdown.setHighlightedIndex(-1)}
       className={cn(
         "absolute left-0 right-0 top-full z-50 mt-1.5 max-h-80 overflow-y-auto rounded-xl border border-border/50 bg-popover p-1 text-sm text-popover-foreground shadow-lg",
         className
@@ -184,13 +225,10 @@ export function SearchHistoryDropdown({ dropdown, className }: SearchHistoryDrop
             id={getOptionId(index)}
             role="option"
             aria-selected={isHighlighted}
-            onMouseMove={() => {
-              if (!isHighlighted) dropdown.setHighlightedIndex(index);
-            }}
             onClick={() => dropdown.select(entry)}
             className={cn(
               "flex cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 transition-colors",
-              isHighlighted && "bg-accent text-accent-foreground"
+              isHighlighted ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
             )}
           >
             <History size={14} className="shrink-0 text-muted-foreground" />
