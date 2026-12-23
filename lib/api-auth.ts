@@ -18,6 +18,10 @@ export async function getAuthenticatedUserId(request?: Request): Promise<number 
     return validateMcpApiKey(match[1].trim());
   }
 
+  if (request && !request.headers.get("cookie")) {
+    return null;
+  }
+
   const session = await getSession();
   return session.userId ?? null;
 }

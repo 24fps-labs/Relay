@@ -33,7 +33,7 @@ export function launchProtocolPlayer(
 
 /**
  * Shared playback orchestration used by FileActions, MoviesGrid, TvShowDetail, and ContinueWatchingRow.
- * 1. POST /api/cdn-link → { url, playToken }
+ * 1. POST /api/cdn-link → { url }
  * 2. GET  /api/progress  → resume state
  * 3. POST local daemon (/play) with resume info for daemon players,
  *    otherwise fall back to the protocol-handler path.
@@ -47,9 +47,8 @@ export async function launchPlayback(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const { torrentId, fileId, accountId, playerProtocol, customTemplate } = params;
 
-  // 1. CDN link + play token
+  // 1. CDN link
   let cdnUrl: string;
-  let playToken: string;
   try {
     const res = await fetch("/api/cdn-link", {
       method: "POST",
@@ -60,12 +59,12 @@ export async function launchPlayback(params: {
         account_id: accountId,
       }),
     });
-    const { ok, data, error } = await safeParseJson<{ url?: string; playToken?: string; error?: string }>(
+    const { ok, data, error } = await safeParseJson<{ url?: string; error?: string }>(
       res,
       "Failed to get CDN link"
     );
 
-    if (!ok || !data?.url || !data?.playToken) {
+    if (!ok || !data?.url) {
       const message = res.status === 409
         ? "A CDN request is already in progress"
         : error || "Failed to get CDN link";
@@ -73,9 +72,10 @@ export async function launchPlayback(params: {
       return { ok: false, error: message };
     }
     cdnUrl = data.url;
-    playToken = data.playToken;
-  } catch (err: any) {
-    const desc = cleanErrorMessage(err?.message || "Network connection error");
+  } catch (err: unknown) {
+    const desc = cleanErrorMessage(
+      err instanceof Error ? err.message : "Network connection error"
+    );
     toast.error("Playback failed", { description: desc });
     return { ok: false, error: desc };
   }
@@ -119,7 +119,6 @@ export async function launchPlayback(params: {
       torrent_id: torrentId,
       file_id: fileId,
       account_id: accountId,
-      token: playToken,
       reportUrl: `${window.location.origin}/api/progress`,
     });
     toastDaemonPlayResult(playerProtocol, result, "CDN stream active");

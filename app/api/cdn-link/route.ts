@@ -3,7 +3,6 @@ import { z } from "zod";
 import { getAuthenticatedUserId } from "@/lib/api-auth";
 import { verifyUserAccountAccess } from "@/lib/db";
 import { getValidAccessToken, requestCdnLink } from "@/lib/torbox";
-import { mintPlayToken } from "@/lib/crypto";
 import { acquireLock, releaseLock } from "@/lib/in-flight";
 
 const cdnLinkSchema = z.object({
@@ -74,16 +73,7 @@ export async function POST(request: Request) {
         );
       }
 
-      // Mint a short-lived HMAC token so the local daemon can report playback
-      // progress back to /api/progress (runs after ownership was verified above).
-      const playToken = mintPlayToken({
-        userId,
-        accountId: account_id,
-        torrentId: torrent_id,
-        fileId: file_id,
-      });
-
-      return NextResponse.json({ success: true, url: cdnUrl, playToken });
+      return NextResponse.json({ success: true, url: cdnUrl });
     } finally {
       releaseLock(lockKey, controller);
     }

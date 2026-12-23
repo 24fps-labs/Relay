@@ -96,7 +96,6 @@ export interface CdnLinkRequest {
 export interface CdnLinkResponse {
   success: boolean;
   url: string;
-  playToken: string;   // short-lived HMAC token for resume progress reporting
 }
 
 export interface ContinueWatchingItem {

@@ -15,7 +15,6 @@ import {
 } from "@/lib/db";
 import { DEFAULT_PLAYER_PROTOCOL, LOCAL_DAEMON_PLAYERS } from "@/lib/constants";
 import { getValidAccessToken, requestCdnLink, checkTorrentCached, createTorrent } from "@/lib/torbox";
-import { mintPlayToken } from "@/lib/crypto";
 import { SOURCES } from "@/tor_sources/registry";
 import { cachedSearch } from "@/tor_sources/cache";
 import { formatBytes } from "@/lib/utils";
@@ -289,13 +288,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
         try {
             const token = await getValidAccessToken(account_id);
             const url = await requestCdnLink(torrent_id, file_id, token);
-            const playToken = mintPlayToken({
-                userId: ctx.userId,
-                accountId: account_id,
-                torrentId: torrent_id,
-                fileId: file_id,
-            });
-            return { content: [{ type: "text", text: JSON.stringify({ url, playToken }, null, 2) }] };
+            return { content: [{ type: "text", text: JSON.stringify({ url }, null, 2) }] };
         } catch (e) {
             return toolError(e);
         }
@@ -318,12 +311,6 @@ export function createMcpServer(ctx: McpContext): McpServer {
         try {
             const token = await getValidAccessToken(account_id);
             const url = await requestCdnLink(torrent_id, file_id, token);
-            const playToken = mintPlayToken({
-                userId: ctx.userId,
-                accountId: account_id,
-                torrentId: torrent_id,
-                fileId: file_id,
-            });
             // Resume position check
             const watched = getWatchedPosition(ctx.userId, account_id, torrent_id, file_id);
             let startTime = "0";
@@ -352,7 +339,6 @@ export function createMcpServer(ctx: McpContext): McpServer {
                 torrent_id,
                 file_id,
                 account_id,
-                token: playToken,
                 reportUrl: `${reportBase}/api/progress`
             };
 
