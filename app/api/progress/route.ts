@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAuthenticatedUserId } from "@/lib/api-auth";
-import { getWatchedPosition, upsertWatchedPosition } from "@/lib/db";
-import { verifyPlayToken } from "@/lib/crypto";
+import { getWatchedPosition, upsertWatchedPosition, verifyUserAccountAccess } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 const progressSchema = z.object({
-  token: z.string().min(1),
+  account_id: z.number().int().positive(),
+  torrent_id: z.number().int().nonnegative(),
+  file_id: z.number().int().nonnegative(),
   position: z.number().nonnegative(),
   duration: z.number().nonnegative().nullable().optional(),
   completed: z.boolean(),
@@ -56,6 +57,14 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId(request);
+    if (!userId) {
+      return NextResponse.json(
+        { error: "Not authenticated" },
+        { status: 401 }
+      );
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -74,12 +83,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const { token, position, duration, completed } = parsed.data;
-    const payload = verifyPlayToken(token);
-    if (!payload) {
+    const { account_id, torrent_id, file_id, position, duration, completed } = parsed.data;
+    if (!verifyUserAccountAccess(userId, account_id)) {
       return NextResponse.json(
-        { error: "Invalid or expired token" },
-        { status: 401 }
+        { error: "Account not found or access denied" },
+        { status: 404 }
       );
     }
 
@@ -88,10 +96,10 @@ export async function POST(request: Request) {
     const isCompleted = completed || withinLastMinute;
 
     upsertWatchedPosition(
-      payload.userId,
-      payload.accountId,
-      payload.torrentId,
-      payload.fileId,
+      userId,
+      account_id,
+      torrent_id,
+      file_id,
       position,
       duration ?? null,
       isCompleted

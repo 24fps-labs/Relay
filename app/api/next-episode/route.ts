@@ -1,26 +1,35 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getAuthenticatedUserId } from "@/lib/api-auth";
 import {
   findNextEpisodeForFile,
   getWatchedPosition,
   verifyUserAccountAccess,
 } from "@/lib/db";
-import { mintPlayToken, verifyPlayToken } from "@/lib/crypto";
 import { getValidAccessToken, requestCdnLink } from "@/lib/torbox";
 import { acquireLock, releaseLock } from "@/lib/in-flight";
 
 export const dynamic = "force-dynamic";
 
 const nextEpisodeSchema = z.object({
-  token: z.string().min(1),
+  account_id: z.number().int().positive(),
+  torrent_id: z.number().int().nonnegative(),
+  file_id: z.number().int().nonnegative(),
 });
 
-// Called by the mpv webdoma_next.lua overlay: resolves "what episode comes
-// after the file named by this play token", mints a CDN link + fresh token
-// for it, and returns the resume start time. Auth is the HMAC play token
-// alone (no cookie). Never logs token or url.
+// Called by the Aemond daemon: resolves "what episode comes after the
+// given file", mints a CDN link for it, and returns the resume start time.
+// Authenticated via Bearer MCP API key (or session cookie). Never logs url.
 export async function POST(request: Request) {
   try {
+    const userId = await getAuthenticatedUserId(request);
+    if (!userId) {
+      return NextResponse.json(
+        { error: "Not authenticated" },
+        { status: 401 }
+      );
+    }
+
     let body: unknown;
     try {
       body = await request.json();
@@ -39,19 +48,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const payload = verifyPlayToken(parsed.data.token);
-    if (!payload) {
+    const { account_id, torrent_id, file_id } = parsed.data;
+    if (!verifyUserAccountAccess(userId, account_id)) {
       return NextResponse.json(
-        { error: "Invalid or expired token" },
-        { status: 401 }
+        { error: "Account not found or access denied" },
+        { status: 404 }
       );
     }
 
     const next = findNextEpisodeForFile(
-      payload.userId,
-      payload.accountId,
-      payload.torrentId,
-      payload.fileId
+      userId,
+      account_id,
+      torrent_id,
+      file_id
     );
     if (!next) {
       // Movie, non-TV, or last episode of the show
@@ -59,7 +68,7 @@ export async function POST(request: Request) {
     }
 
     // The next file may live on a different account — verify access to it
-    if (!verifyUserAccountAccess(payload.userId, next.account_id)) {
+    if (!verifyUserAccountAccess(userId, next.account_id)) {
       return NextResponse.json(
         { error: "Account not found or access denied" },
         { status: 404 }
@@ -67,8 +76,8 @@ export async function POST(request: Request) {
     }
 
     // SAME lock key as cdn-link — serializes TorBox CDN mints per user.
-    // The Lua overlay retries 409 once after ~1.5s.
-    const lockKey = `${payload.userId}:cdn`;
+    // Aemond retries 409 once after ~1.5s.
+    const lockKey = `${userId}:cdn`;
     const controller = acquireLock(lockKey);
     if (!controller) {
       return NextResponse.json(
@@ -99,17 +108,10 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: message }, { status: 400 });
       }
 
-      const playToken = mintPlayToken({
-        userId: payload.userId,
-        accountId: next.account_id, // may differ from the requesting token's
-        torrentId: next.torrent_id,
-        fileId: next.file_id,
-      });
-
       // Resume rule — mirrors lib/client-play.ts:60-70 exactly
       let startTime = "00:00";
       const watched = getWatchedPosition(
-        payload.userId,
+        userId,
         next.account_id,
         next.torrent_id,
         next.file_id
@@ -132,7 +134,9 @@ export async function POST(request: Request) {
 
       const episode: Record<string, unknown> = {
         url: cdnUrl,
-        token: playToken,
+        account_id: next.account_id,
+        torrent_id: next.torrent_id,
+        file_id: next.file_id,
         startTime,
         season_number: next.season_number,
         episode_number: next.episode_number,

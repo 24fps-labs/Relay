@@ -137,7 +137,6 @@ export interface TorBoxAccount {
 export interface CdnLinkResponse {
   success: boolean;
   url: string;
-  playToken: string;
 }
 
 export interface ProgressResponse {

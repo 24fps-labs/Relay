@@ -64,14 +64,13 @@ describe("Safe JSON Parsing & Error Reporting Suite", () => {
         JSON.stringify({
           success: true,
           url: "https://cdn.torbox.app/download/test-stream.mp4",
-          playToken: "test-token-123",
         }),
         {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }
       );
-      const res = await safeParseJson<{ url: string; playToken: string }>(validRes);
+      const res = await safeParseJson<{ url: string }>(validRes);
       expect(res.ok).toBe(true);
       expect(res.data?.url).toBe("https://cdn.torbox.app/download/test-stream.mp4");
       expect(res.error).toBeNull();
