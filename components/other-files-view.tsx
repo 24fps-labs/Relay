@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Play, Download, Copy, FolderOpen, Users, MoreVertical, Loader2, ChevronLeft, ChevronRight, Images, FileVideo, Trash2, Pencil } from "lucide-react";
+import { Play, Download, Copy, FolderOpen, Users, MoreVertical, Loader2, FileVideo, Trash2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { toast } from "sonner";
@@ -40,7 +40,6 @@ interface OtherFile {
   filename: string;
   sizeFormatted: string;
   mime_type: string;
-  has_thumbnail: boolean;
 }
 
 interface OtherFilesViewProps {
@@ -71,16 +70,12 @@ async function fetchCdnLink(torrentId: number, fileId: number, accountId: number
 }
 
 function FileCard({ file, playerProtocol, customTemplate = "", accounts, compactActions, onDeleted }: { file: OtherFile, playerProtocol: string, customTemplate?: string, accounts: any[], compactActions: boolean, onDeleted: (id: number) => void }) {
-  const [currentPos, setCurrentPos] = useState(1);
-  const [imgFailed, setImgFailed] = useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [showEditDialog, setShowEditDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isFetchingInfo, setIsFetchingInfo] = useState(false);
   const [torrentInfo, setTorrentInfo] = useState<{ primary_title: string | null, primary_media_type: string, torrent_name: string | null } | null>(null);
 
-  const thumbOk = file.has_thumbnail && !imgFailed;
-  const thumbUrl = `/api/thumbnails/${file.account_id}/${file.torrent_id}/${file.file_id}/${currentPos}`;
   const account = accounts.find(a => a.id === file.account_id);
 
   const handleCopyLink = async () => {
@@ -203,20 +198,9 @@ function FileCard({ file, playerProtocol, customTemplate = "", accounts, compact
       className="navigable-card group relative overflow-hidden rounded-xl border-0 bg-black/40 transition-all duration-300 hover:shadow-2xl hover:shadow-primary/20 focus:ring-4 focus:ring-primary focus:outline-none cursor-pointer"
     >
       <div className="relative aspect-2/3 w-full overflow-hidden bg-muted/40">
-        
-        {thumbOk ? (
-          <img
-            src={thumbUrl}
-            alt={file.filename}
-            className="h-full w-full object-cover object-top transition-transform duration-500 group-hover:scale-105"
-            loading="lazy"
-            onError={() => setImgFailed(true)}
-          />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted/50 to-muted/20 text-muted-foreground">
-            <FileVideo size={48} className="opacity-40" />
-          </div>
-        )}
+        <div className="flex h-full w-full items-center justify-center bg-linear-to-br from-muted/50 to-muted/20 text-muted-foreground">
+          <FileVideo size={48} className="opacity-40" />
+        </div>
 
         {/* Top Right: Account badge & 3-dots menu */}
         <div className="absolute top-2 right-2 z-30 flex items-center gap-1.5 opacity-100 transition-opacity duration-300">
@@ -271,37 +255,6 @@ function FileCard({ file, playerProtocol, customTemplate = "", accounts, compact
             {file.filename}
           </h3>
         </div>
-
-        {/* Thumb Navigation arrows — visible on hover, no dark overlay */}
-        <div className="absolute top-1/3 inset-x-0 flex items-center justify-between px-2 opacity-0 group-hover:opacity-100 transition-opacity duration-300 z-10">
-          {thumbOk ? (
-            <>
-              <button
-                onClick={(e) => { e.stopPropagation(); setCurrentPos(p => Math.max(1, p - 1)); }}
-                disabled={currentPos <= 1}
-                className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 disabled:opacity-0 transition-all cursor-pointer shadow-xl backdrop-blur-xs border border-white/10"
-              >
-                <ChevronLeft size={20} />
-              </button>
-              <button
-                onClick={(e) => { e.stopPropagation(); setCurrentPos(p => Math.min(5, p + 1)); }}
-                disabled={currentPos >= 5}
-                className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 disabled:opacity-0 transition-all cursor-pointer shadow-xl backdrop-blur-xs border border-white/10"
-              >
-                <ChevronRight size={20} />
-              </button>
-            </>
-          ) : <div />}
-        </div>
-
-        {/* Thumb dots at top left on hover */}
-        {thumbOk && (
-          <div className="absolute top-2 left-2 flex items-center gap-1.5 px-2 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/10 opacity-0 group-hover:opacity-100 transition-opacity z-20 pointer-events-none">
-            {Array.from({ length: 5 }, (_, i) => (
-              <div key={i} className={`w-1.5 h-1.5 rounded-full shadow-xs ${i + 1 === currentPos ? "bg-primary" : "bg-white/30"}`} />
-            ))}
-          </div>
-        )}
 
         {/* Action buttons dock — visible on hover, all buttons visible at once */}
         <div className="absolute bottom-2.5 inset-x-2.5 p-1 sm:p-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/10 shadow-2xl flex items-center justify-between gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200 z-20">
@@ -385,36 +338,12 @@ function FileCard({ file, playerProtocol, customTemplate = "", accounts, compact
 
 export const OtherFilesView = memo(function OtherFilesView({ files, isLoading, searchQuery, playerProtocol, customTemplate = "" }: OtherFilesViewProps) {
   const narrow = useNarrow(640);
-  const { accounts, activeAccountId } = useFileStore();
-  const [generating, setGenerating] = useState(false);
+  const { accounts } = useFileStore();
   const [deletedIds, setDeletedIds] = useState<Set<number>>(new Set());
 
   const filtered = files.filter((f) =>
     !deletedIds.has(f.id) && f.filename.toLowerCase().includes(searchQuery.toLowerCase())
   );
-
-  const handleGenerateThumbnails = async () => {
-    setGenerating(true);
-    try {
-      const res = await fetch("/api/thumbnails/generate", {
-        method: "POST",
-      });
-      const { ok, data, error } = await safeParseJson(res, "Failed to generate thumbnails");
-      if (!ok || !data) throw new Error(error || "Failed to generate thumbnails");
-      if (data.generated > 0) {
-        toast.success(`Generated thumbnails for ${data.generated} file${data.generated !== 1 ? "s" : ""}`);
-        window.location.reload();
-      } else if (data.failed > 0) {
-        toast.error(`Failed for ${data.failed} file${data.failed !== 1 ? "s" : ""}`);
-      } else {
-        toast.info("No files need thumbnail generation");
-      }
-    } catch (e: any) {
-      toast.error("Thumbnail generation failed", { description: cleanErrorMessage(e?.message) });
-    } finally {
-      setGenerating(false);
-    }
-  };
 
   if (isLoading) {
     return (
@@ -438,21 +367,7 @@ export const OtherFilesView = memo(function OtherFilesView({ files, isLoading, s
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={handleGenerateThumbnails}
-          disabled={generating || filtered.length === 0}
-          className="gap-1.5"
-        >
-          {generating ? (
-            <Loader2 size={14} className="animate-spin" />
-          ) : (
-            <Images size={14} />
-          )}
-          {generating ? "Generating..." : "Generate Thumbnails"}
-        </Button>
+      <div className="flex items-center justify-end">
         <p className="text-xs text-muted-foreground">{filtered.length} files</p>
       </div>
 
