@@ -102,7 +102,6 @@ export interface OtherFileItem {
   mime_type: string;
   percent: number;
   completed: boolean;
-  has_thumbnail: boolean;
 }
 
 export interface ContinueWatchingItem {

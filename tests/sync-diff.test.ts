@@ -25,7 +25,6 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
     db.query("DELETE FROM remote_list_cache WHERE account_id = ?").run(testAccountId);
     db.query("DELETE FROM torrents WHERE account_id = ?").run(testAccountId);
     db.query("DELETE FROM user_watched WHERE account_id = ? OR user_id = ?").run(testAccountId, testUserId);
-    db.query("DELETE FROM file_thumbnails WHERE account_id = ?").run(testAccountId);
     db.query("DELETE FROM user_accounts WHERE account_id = ? OR user_id = ?").run(testAccountId, testUserId);
     db.query("DELETE FROM accounts WHERE id = ?").run(testAccountId);
     db.query("DELETE FROM users WHERE id = ?").run(testUserId);
@@ -191,8 +190,8 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
       expect(torrents[0].primary_title).toBe("Interstellar");
     });
 
-    it("deletes removed files and cascades cleanup to user_watched and file_thumbnails", () => {
-      // Insert file, watched progress, and thumbnail
+    it("deletes removed files and cascades cleanup to user_watched", () => {
+      // Insert file and watched progress
       upsertTorrent(testAccountId, 303, "Torrent To Delete", "hash303", "movie", "Title", 123);
       upsertRemoteFile(
         testAccountId,
@@ -215,11 +214,6 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
           `INSERT INTO user_watched (user_id, account_id, torrent_id, file_id, position_seconds, duration_seconds)
            VALUES (?, ?, 303, 1, 120, 3600)`
         ).run(testUserId, testAccountId);
-
-        db.query(
-          `INSERT INTO file_thumbnails (account_id, torrent_id, file_id, position)
-           VALUES (?, 303, 1, 1)`
-        ).run(testAccountId);
       }
 
       // Delete via applySyncDiff
@@ -239,9 +233,6 @@ describe("Sync Engine Diff & Metadata Preservation Suite", () => {
 
       const watched = db?.query("SELECT * FROM user_watched WHERE account_id = ?").all(testAccountId);
       expect(watched?.length).toBe(0);
-
-      const thumbs = db?.query("SELECT * FROM file_thumbnails WHERE account_id = ?").all(testAccountId);
-      expect(thumbs?.length).toBe(0);
     });
 
     it("updates last_synced_at without changing last_updated_at on no-op sync", async () => {

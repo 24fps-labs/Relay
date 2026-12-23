@@ -33,7 +33,6 @@ import { getValidAccessToken, fetchTorrentList } from "./torbox";
 import { MIN_FILE_SIZE_BYTES, MIN_TV_FILE_SIZE_BYTES, MIN_SAMPLE_FILE_SIZE_BYTES } from "./torbox-config";
 import { VIDEO_EXTENSIONS, EXCLUDED_EXTENSIONS } from "./constants";
 import { parseMediaFilename, type ParsedMedia } from "./parser";
-import { cleanupOrphanedThumbnailsFromDisk } from "./thumbnails";
 import {
   searchTmdbMovie,
   searchTmdbTv,
@@ -653,7 +652,6 @@ export async function syncAccount(
 
     if (hasChanges) {
       updateAccountUpdatedTime(accountId);
-      await cleanupOrphanedThumbnailsFromDisk();
     }
 
     const totalFilesSynced = unchangedFilesCount + pendingFiles.length;
