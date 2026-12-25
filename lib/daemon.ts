@@ -2,9 +2,10 @@ import { toast } from "sonner";
 import { safeParseJson, cleanErrorMessage } from "@/lib/utils";
 
 export const DAEMON_URL = "http://localhost:9070";
+const DAEMON_TIMEOUT_MS = 8000;
 
 export type DaemonPlayResult =
-  | { ok: true }
+  | { ok: true; progressSync?: boolean; warning?: string }
   | { ok: false; reachable: boolean; error: string };
 
 /**
@@ -19,6 +20,7 @@ export async function playViaDaemon(body: Record<string, unknown>): Promise<Daem
     res = await fetch(`${DAEMON_URL}/play`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(DAEMON_TIMEOUT_MS),
       body: JSON.stringify(body),
     });
   } catch {
@@ -29,11 +31,18 @@ export async function playViaDaemon(body: Record<string, unknown>): Promise<Daem
     };
   }
 
-  const { ok, data, error } = await safeParseJson<{ status?: string; error?: string }>(
+  const { ok, data, error } = await safeParseJson<{
+    status?: string;
+    progressSync?: boolean;
+    warning?: string;
+    error?: string;
+  }>(
     res,
     "Daemon returned error status"
   );
-  if (ok && data?.status === "launched") return { ok: true };
+  if (ok && data?.status === "launched") {
+    return { ok: true, progressSync: data.progressSync, warning: data.warning };
+  }
 
   return {
     ok: false,
@@ -42,11 +51,15 @@ export async function playViaDaemon(body: Record<string, unknown>): Promise<Daem
   };
 }
 
-/** Show the success/failure toast for a daemon launch of `player`. */
+/** Show the success/warning/failure toast for a daemon launch of `player`. */
 export function toastDaemonPlayResult(player: string, result: DaemonPlayResult, successDescription?: string) {
   const name = player.toUpperCase();
   if (result.ok) {
-    toast.success(`Launched ${name} via Local Daemon`, { description: successDescription });
+    if (result.warning) {
+      toast.warning(`Launched ${name} — progress sync off`, { description: result.warning });
+    } else {
+      toast.success(`Launched ${name} via Local Daemon`, { description: successDescription });
+    }
   } else if (!result.reachable) {
     toast.error("Local daemon connection failed", { description: result.error });
   } else {

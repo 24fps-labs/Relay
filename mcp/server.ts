@@ -20,6 +20,7 @@ import { cachedSearch } from "@/tor_sources/cache";
 import { formatBytes } from "@/lib/utils";
 import { syncAccount } from "@/lib/sync";
 import { sendPlayCommand } from "@/lib/remote-control";
+import { deriveMcpApiKey, deriveMcpApiKeyFingerprint } from "./auth";
 
 function toolError(e: unknown): { content: [{ type: "text"; text: string }]; isError: true } {
     const msg = e instanceof Error ? e.message : String(e);
@@ -332,6 +333,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
             const daemonEndpoint = `${daemon_url ?? "http://localhost:9070"}/play`;
             const reportBase = process.env.PUBLIC_URL ? process.env.PUBLIC_URL.replace(/\/+$/, "") : "http://localhost:3000";
 
+            const mcpKeyId = deriveMcpApiKeyFingerprint(`${ctx.userId}:${deriveMcpApiKey(ctx.userId)}`);
             const playPayload = {
                 player: activePlayer,
                 url,
@@ -339,6 +341,7 @@ export function createMcpServer(ctx: McpContext): McpServer {
                 torrent_id,
                 file_id,
                 account_id,
+                mcp_key_id: mcpKeyId,
                 reportUrl: `${reportBase}/api/progress`
             };
 

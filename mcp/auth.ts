@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 
 function getSecret(): string {
     return process.env.SESSION_SECRET ?? "";
@@ -6,6 +6,11 @@ function getSecret(): string {
 
 export function deriveMcpApiKey(userId: number): string {
     return createHmac("sha256", getSecret()).update(`mcp:${userId}`).digest("hex");
+}
+
+/** Non-reversible fingerprint so Aemond can verify a key match without receiving the key. */
+export function deriveMcpApiKeyFingerprint(mcpApiKey: string): string {
+    return createHash("sha256").update(`mcp-fp:${mcpApiKey}`).digest("hex").slice(0, 32);
 }
 
 export function validateMcpApiKey(token: string): number | null {

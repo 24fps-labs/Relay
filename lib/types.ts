@@ -96,6 +96,7 @@ export interface CdnLinkRequest {
 export interface CdnLinkResponse {
   success: boolean;
   url: string;
+  mcpKeyId: string;
 }
 
 export interface ContinueWatchingItem {

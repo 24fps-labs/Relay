@@ -136,6 +136,7 @@ export interface TorBoxAccount {
 export interface CdnLinkResponse {
   success: boolean;
   url: string;
+  mcpKeyId: string;
 }
 
 export interface ProgressResponse {

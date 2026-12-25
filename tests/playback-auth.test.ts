@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll } from "bun:test";
 import { getDb, getWatchedPosition } from "../lib/db";
 import { encrypt } from "../lib/crypto";
-import { deriveMcpApiKey } from "../mcp/auth";
+import { deriveMcpApiKey, deriveMcpApiKeyFingerprint } from "../mcp/auth";
 import { POST as cdnLinkPost } from "../app/api/cdn-link/route";
 import { GET as progressGet, POST as progressPost } from "../app/api/progress/route";
 import { POST as nextEpisodePost } from "../app/api/next-episode/route";
@@ -146,7 +146,7 @@ describe("Bearer MCP API Key Playback & Next-Episode API Suite", () => {
     }
   }
 
-  it("POST /api/cdn-link returns url without playToken", async () => {
+  it("POST /api/cdn-link returns url and mcpKeyId without playToken or raw key", async () => {
     await withMockedTorboxFetch(async () => {
       const req = new Request("http://localhost/api/cdn-link", {
         method: "POST",
@@ -166,7 +166,10 @@ describe("Bearer MCP API Key Playback & Next-Episode API Suite", () => {
       expect(body).toEqual({
         success: true,
         url: "https://cdn.example.test/stream/file-1.mkv",
+        mcpKeyId: deriveMcpApiKeyFingerprint(apiKey1),
       });
+      expect(body.mcpKeyId).toMatch(/^[0-9a-f]{32}$/);
+      expect(body.mcpKeyId).not.toContain(apiKey1);
       expect(body.playToken).toBeUndefined();
     });
   });

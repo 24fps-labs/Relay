@@ -4,6 +4,7 @@ import { getAuthenticatedUserId } from "@/lib/api-auth";
 import { verifyUserAccountAccess } from "@/lib/db";
 import { getValidAccessToken, requestCdnLink } from "@/lib/torbox";
 import { acquireLock, releaseLock } from "@/lib/in-flight";
+import { deriveMcpApiKey, deriveMcpApiKeyFingerprint } from "@/mcp/auth";
 
 const cdnLinkSchema = z.object({
   torrent_id: z.number().int().nonnegative(),
@@ -73,7 +74,8 @@ export async function POST(request: Request) {
         );
       }
 
-      return NextResponse.json({ success: true, url: cdnUrl });
+      const mcpKeyId = deriveMcpApiKeyFingerprint(`${userId}:${deriveMcpApiKey(userId)}`);
+      return NextResponse.json({ success: true, url: cdnUrl, mcpKeyId });
     } finally {
       releaseLock(lockKey, controller);
     }

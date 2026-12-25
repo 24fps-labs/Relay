@@ -49,6 +49,7 @@ export async function launchPlayback(params: {
 
   // 1. CDN link
   let cdnUrl: string;
+  let mcpKeyId: string | undefined;
   try {
     const res = await fetch("/api/cdn-link", {
       method: "POST",
@@ -59,7 +60,11 @@ export async function launchPlayback(params: {
         account_id: accountId,
       }),
     });
-    const { ok, data, error } = await safeParseJson<{ url?: string; error?: string }>(
+    const { ok, data, error } = await safeParseJson<{
+      url?: string;
+      mcpKeyId?: string;
+      error?: string;
+    }>(
       res,
       "Failed to get CDN link"
     );
@@ -72,6 +77,7 @@ export async function launchPlayback(params: {
       return { ok: false, error: message };
     }
     cdnUrl = data.url;
+    mcpKeyId = data.mcpKeyId;
   } catch (err: unknown) {
     const desc = cleanErrorMessage(
       err instanceof Error ? err.message : "Network connection error"
@@ -119,6 +125,7 @@ export async function launchPlayback(params: {
       torrent_id: torrentId,
       file_id: fileId,
       account_id: accountId,
+      mcp_key_id: mcpKeyId,
       reportUrl: `${window.location.origin}/api/progress`,
     });
     toastDaemonPlayResult(playerProtocol, result, "CDN stream active");
